@@ -1,0 +1,15 @@
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*.picklecache
+*.egg-info/
+build/
+dist/
+.ipynb_checkpoints
+
+# Claude Code: ignore personal/local files (e.g. settings.local.json) but track
+# the shared, committed config and hooks.
+.claude/*
+!.claude/settings.json
+!.claude/hooks/

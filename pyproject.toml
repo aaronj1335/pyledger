@@ -1,0 +1,107 @@
+[build-system]
+requires = ['uv_build>=0.11.0,<0.14.0']
+build-backend = 'uv_build'
+
+[project]
+name = 'pyledger'
+version = '0.1.0'
+description = 'Beancount in pure Python with a more typesafe API'
+readme = 'README.md'
+requires-python = '>=3.14'
+dependencies = []
+
+[project.scripts]
+bean-check = 'pyledger.check:cli'
+
+[dependency-groups]
+dev = [
+    'beancount~=3.2.0',
+    'debugpy>=1.8.23',
+    'pyrefly~=1.4.0',
+    'pyright>=1.1.414',
+    'ruff~=0.16.1',
+]
+
+[tool.ruff]
+exclude = ['*.ipynb']
+
+[tool.ruff.lint]
+preview = true
+select = ['ALL']
+ignore = [
+    'builtin-variable-shadowing',
+    'builtin-argument-shadowing',
+    'builtin-import-shadowing',
+    'ANN',
+    'cached-instance-method',
+    'BLE',
+    'unnecessary-collection-call',
+    'C90',
+    'CPY',
+    'D',
+    'DOC',
+    'DTZ',
+    'multiple-imports-on-one-line',
+    'EM',
+    'EXE',
+    'FBT',
+    'FIX',
+    'reimplemented-operator',
+    'unconventional-import-alias',
+    'PD',
+    'manual-list-comprehension',
+    'PGH',
+    'import-outside-top-level',
+    'too-many-return-statements',
+    'too-many-branches',
+    'too-many-arguments',
+    'too-many-locals',
+    'too-many-statements',
+    'too-many-boolean-expressions',
+    'too-many-positional-arguments',
+    'too-many-nested-blocks',
+    'too-many-public-methods',
+    'repeated-equality-comparison',
+    'magic-value-comparison',
+    'global-statement',
+    'unspecified-encoding',
+    'PT',
+    'builtin-open',
+    'ambiguous-unicode-character-string',
+    'non-empty-init-module',
+    'assert',
+    'suspicious-subprocess-import',
+    'subprocess-without-shell-equals-true',
+    'relative-imports',
+    'T20',
+    'TD',
+    'typing-only-first-party-import',
+    'typing-only-third-party-import',
+    'typing-only-standard-library-import',
+    'TRY',
+]
+
+[tool.ruff.lint.flake8-quotes]
+inline-quotes = 'single'
+docstring-quotes = 'single'
+multiline-quotes = 'single'
+
+[tool.ruff.format]
+quote-style = 'single'
+
+[tool.pyrefly]
+project-includes = ['pyledger']
+# Keep in sync with .python-version.
+python-version = '3.14'
+python-interpreter-path = '.venv/bin/python'
+
+[tool.uv.build-backend]
+module-name = 'pyledger'
+module-root = ''
+
+# Keep in sync with the `version:` pinned in .github/workflows/*.yml and the
+# install in .claude/hooks/session-start.sh.
+[tool.uv]
+required-version = '0.13.9'
+no-build = true
+default-groups = ['dev']
