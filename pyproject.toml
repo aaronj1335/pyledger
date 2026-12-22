@@ -1,5 +1,5 @@
 [build-system]
-requires = ['uv_build>=0.11.0,<0.14.0']
+requires = ['uv_build>=0.11.0,<0.15.0']
 build-backend = 'uv_build'
 
 [project]
@@ -16,9 +16,7 @@ bean-check = 'pyledger.check:cli'
 [dependency-groups]
 dev = [
     'beancount~=3.2.0',
-    'debugpy>=1.8.23',
     'pyrefly~=1.4.0',
-    'pyright>=1.1.414',
     'ruff~=0.16.1',
 ]
 
@@ -34,7 +32,6 @@ ignore = [
     'builtin-import-shadowing',
     'ANN',
     'cached-instance-method',
-    'BLE',
     'unnecessary-collection-call',
     'C90',
     'CPY',
@@ -50,7 +47,6 @@ ignore = [
     'unconventional-import-alias',
     'PD',
     'manual-list-comprehension',
-    'PGH',
     'import-outside-top-level',
     'too-many-return-statements',
     'too-many-branches',
@@ -67,11 +63,7 @@ ignore = [
     'unspecified-encoding',
     'PT',
     'builtin-open',
-    'ambiguous-unicode-character-string',
     'non-empty-init-module',
-    'assert',
-    'suspicious-subprocess-import',
-    'subprocess-without-shell-equals-true',
     'relative-imports',
     'T20',
     'TD',
@@ -80,6 +72,9 @@ ignore = [
     'typing-only-standard-library-import',
     'TRY',
 ]
+
+[tool.ruff.lint.per-file-ignores]
+'pyledger/tests/*.py' = ['assert']
 
 [tool.ruff.lint.flake8-quotes]
 inline-quotes = 'single'
@@ -99,9 +94,7 @@ python-interpreter-path = '.venv/bin/python'
 module-name = 'pyledger'
 module-root = ''
 
-# Keep in sync with the `version:` pinned in .github/workflows/*.yml and the
-# install in .claude/hooks/session-start.sh.
 [tool.uv]
-required-version = '0.13.9'
+required-version = '>=0.13.7'
 no-build = true
 default-groups = ['dev']

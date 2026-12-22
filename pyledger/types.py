@@ -18,7 +18,7 @@ EMPTY_SET: frozenset[str] = frozenset()
 
 CURRENCY_RE = (
     r"[A-Z][A-Z0-9'._-]*[A-Z0-9]?\b"
-    r"|/[A-Z0-9'._-]*[A-Z](?:[A-Z0-9'._-]*[A-Z0-9])?"
+    r"|/[0-9'._-]*+[A-Z](?:[A-Z0-9'._-]*[A-Z0-9])?"
 )
 
 _AMOUNT_RE = re.compile(rf'\s*({NUMBER_RE})\s+({CURRENCY_RE})\s*$')
@@ -304,7 +304,8 @@ class Position(NamedTuple):
                 if expr == '*':
                     raise ValueError('Merge-code not supported in string constructor.')
                 raise ValueError(f"Invalid cost component: '{expr}'")
-            assert cost_number is not None and cost_currency is not None
+            if cost_number is None or cost_currency is None:
+                raise ValueError(f'Missing cost number or currency in: {string!r}')
             cost: Cost | None = Cost(
                 cost_number,
                 cost_currency,
@@ -731,43 +732,63 @@ def get_account_open_close(
     }
 
 
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
 def sanity_check_types(
     entry: RawDirective,
     allow_none_for_tags_and_links: bool = False,
 ) -> None:
-    assert isinstance(entry, (*ALL_DIRECTIVES, RawTransaction)), (
-        'Invalid directive type'
+    _require(
+        isinstance(entry, (*ALL_DIRECTIVES, RawTransaction)),
+        'Invalid directive type',
     )
-    assert isinstance(entry.meta, dict), 'Invalid type for meta'
-    assert 'filename' in entry.meta, 'Missing filename in metadata'
-    assert 'lineno' in entry.meta, 'Missing line number in metadata'
-    assert isinstance(entry.date, datetime.date), 'Invalid date type'
+    _require(isinstance(entry.meta, dict), 'Invalid type for meta')
+    _require('filename' in entry.meta, 'Missing filename in metadata')
+    _require('lineno' in entry.meta, 'Missing line number in metadata')
+    _require(isinstance(entry.date, datetime.date), 'Invalid date type')
     if isinstance(entry, (Transaction, RawTransaction)):
-        assert isinstance(entry.flag, str), 'Invalid flag type'
-        assert isinstance(entry.payee, (type(None), str)), 'Invalid payee type'
-        assert isinstance(entry.narration, (type(None), str)), 'Invalid narration type'
+        _require(isinstance(entry.flag, str), 'Invalid flag type')
+        _require(isinstance(entry.payee, (type(None), str)), 'Invalid payee type')
+        _require(
+            isinstance(entry.narration, (type(None), str)),
+            'Invalid narration type',
+        )
         set_types: tuple[type, ...] = (
             (type(None), set, frozenset)
             if allow_none_for_tags_and_links
             else (set, frozenset)
         )
-        assert isinstance(entry.tags, set_types), (
-            f'Invalid tags type: {type(entry.tags)}'
+        _require(
+            isinstance(entry.tags, set_types),
+            f'Invalid tags type: {type(entry.tags)}',
         )
-        assert isinstance(entry.links, set_types), (
-            f'Invalid links type: {type(entry.links)}'
+        _require(
+            isinstance(entry.links, set_types),
+            f'Invalid links type: {type(entry.links)}',
         )
-        assert isinstance(entry.postings, list), 'Invalid postings list type'
+        _require(isinstance(entry.postings, list), 'Invalid postings list type')
         for posting in entry.postings:
-            assert isinstance(posting, (Posting, RawPosting)), 'Invalid posting type'
-            assert isinstance(posting.account, str), 'Invalid account type'
-            assert isinstance(
-                posting.units, (Amount, IncompleteAmount, type(None)),
-            ), 'Invalid units type'
-            assert isinstance(
-                posting.cost, (Cost, CostSpec, type(None)),
-            ), 'Invalid cost type'
-            assert isinstance(
-                posting.price, (Amount, IncompleteAmount, type(None)),
-            ), 'Invalid price type'
-            assert isinstance(posting.flag, (str, type(None))), 'Invalid flag type'
+            _require(
+                isinstance(posting, (Posting, RawPosting)),
+                'Invalid posting type',
+            )
+            _require(isinstance(posting.account, str), 'Invalid account type')
+            _require(
+                isinstance(posting.units, (Amount, IncompleteAmount, type(None))),
+                'Invalid units type',
+            )
+            _require(
+                isinstance(posting.cost, (Cost, CostSpec, type(None))),
+                'Invalid cost type',
+            )
+            _require(
+                isinstance(posting.price, (Amount, IncompleteAmount, type(None))),
+                'Invalid price type',
+            )
+            _require(
+                isinstance(posting.flag, (str, type(None))),
+                'Invalid flag type',
+            )

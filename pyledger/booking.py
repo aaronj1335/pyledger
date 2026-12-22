@@ -116,7 +116,8 @@ def _categorize_by_currency(
                 cost_currency = other_currency
         refer = _Refer(index, units_currency, cost_currency, price_currency)
         currency = _get_bucket_currency(refer)
-        assert currency is not None
+        if currency is None:
+            raise ValueError('Expected non-null bucket currency')
         sortdict.setdefault(currency, index)
         groups[currency].append(refer)
 
@@ -291,7 +292,8 @@ def _booking_method_strict(
     booked_matches: list[Position] = []
     errors: list[LedgerError] = []
     insufficient = False
-    assert isinstance(posting.units, Amount)
+    if not isinstance(posting.units, Amount):
+        raise TypeError(f'Expected Amount units, got {posting.units!r}')
 
     if len(matches) > 1:
         sum_matches = sum((p.units.number for p in matches), ZERO)
@@ -330,7 +332,8 @@ def _booking_method_strict_with_size(
     booked_reductions, booked_matches, errors, insufficient = _booking_method_strict(
         entry, posting, matches,
     )
-    assert isinstance(posting.units, Amount)
+    if not isinstance(posting.units, Amount):
+        raise TypeError(f'Expected Amount units, got {posting.units!r}')
     if errors and len(matches) > 1:
         number = -posting.units.number
         matching_units = [m for m in matches if number == m.units.number]
@@ -361,7 +364,8 @@ def _booking_method_xifo[T: (datetime.date, Decimal)](
 ) -> tuple[list[RawPosting], list[Position], list[LedgerError], bool]:
     booked_reductions: list[RawPosting] = []
     booked_matches: list[Position] = []
-    assert isinstance(posting.units, Amount)
+    if not isinstance(posting.units, Amount):
+        raise TypeError(f'Expected Amount units, got {posting.units!r}')
 
     sign = -1 if posting.units.number < ZERO else 1
     remaining = abs(posting.units.number)
@@ -385,12 +389,14 @@ def _booking_method_xifo[T: (datetime.date, Decimal)](
 
 
 def _cost_date_key(pos: Position) -> datetime.date:
-    assert pos.cost is not None
+    if pos.cost is None:
+        raise ValueError('Expected position with cost')
     return pos.cost.date if pos.cost.date is not None else datetime.date.min
 
 
 def _cost_number_key(pos: Position) -> Decimal:
-    assert pos.cost is not None
+    if pos.cost is None:
+        raise ValueError('Expected position with cost')
     return pos.cost.number
 
 
@@ -702,7 +708,8 @@ def _interpolate_group(
         new_raw: RawPosting | None = None
         if missing == _MissingType.UNITS:
             units = incomplete_posting.units
-            assert units is not None and isinstance(units.currency, str)
+            if units is None or not isinstance(units.currency, str):
+                raise TypeError('Expected units with string currency')
             cost = incomplete_posting.cost
             if isinstance(cost, CostSpec):
                 if cost.number_per == ZERO:
@@ -714,7 +721,8 @@ def _interpolate_group(
                         ),
                     )
                     return [], errors
-                assert isinstance(cost.number_per, Decimal)
+                if not isinstance(cost.number_per, Decimal):
+                    raise TypeError('Expected Decimal cost.number_per')
                 cost_total = (
                     cost.number_total
                     if isinstance(cost.number_total, Decimal)
@@ -738,7 +746,8 @@ def _interpolate_group(
         elif missing == _MissingType.COST_PER:
             units = incomplete_posting.units
             cost = incomplete_posting.cost
-            assert isinstance(units, Amount) and isinstance(cost, CostSpec)
+            if not isinstance(units, Amount) or not isinstance(cost, CostSpec):
+                raise TypeError('Expected Amount units and CostSpec cost')
             if units.number != ZERO:
                 cost_total = (
                     cost.number_total
@@ -752,8 +761,10 @@ def _interpolate_group(
         elif missing == _MissingType.COST_TOTAL:
             units = incomplete_posting.units
             cost = incomplete_posting.cost
-            assert isinstance(units, Amount) and isinstance(cost, CostSpec)
-            assert isinstance(cost.number_per, Decimal)
+            if not isinstance(units, Amount) or not isinstance(cost, CostSpec):
+                raise TypeError('Expected Amount units and CostSpec cost')
+            if not isinstance(cost.number_per, Decimal):
+                raise TypeError('Expected Decimal cost.number_per')
             number_total = weight - cost.number_per * units.number
             new_raw = incomplete_posting._replace(
                 cost=cost._replace(number_total=number_total),
@@ -769,9 +780,12 @@ def _interpolate_group(
                     ),
                 )
                 return [], errors
-            assert isinstance(units, Amount)
-            assert incomplete_posting.price is not None
-            assert isinstance(incomplete_posting.price.currency, str)
+            if not isinstance(units, Amount):
+                raise TypeError(f'Expected Amount units, got {units!r}')
+            if incomplete_posting.price is None or not isinstance(
+                incomplete_posting.price.currency, str,
+            ):
+                raise TypeError('Expected price with string currency')
             if units.number == ZERO:
                 errors.append(
                     InterpolationError(

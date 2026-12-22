@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+  echo 'usage: bin/offline COMMAND [ARGUMENT ...]' >&2
+  exit 2
+fi
+
+exec sudo unshare --net -- \
+  setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+    --no-new-privs --inh-caps=-all --bounding-set=-all -- \
+  env -i "PATH=$PATH" "HOME=$HOME" "CI=${CI:-}" "TERM=${TERM:-dumb}" \
+    "TMPDIR=${TMPDIR:-/tmp}" bash --noprofile --norc -euc '
+    if curl --silent --max-time 5 --output /dev/null https://pypi.org/simple/; then
+      echo "offline: the sandbox still has network access" >&2
+      exit 1
+    fi
+    if sudo -n true 2>/dev/null; then
+      echo "offline: the sandbox can still sudo" >&2
+      exit 1
+    fi
+    exec "$@"
+  ' offline "$@"

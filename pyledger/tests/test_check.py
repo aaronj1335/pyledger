@@ -1,11 +1,20 @@
 import io
 import json
-import subprocess
+import subprocess  # ruff: ignore[suspicious-subprocess-import]
 import sys
 import tempfile
 from pathlib import Path
 
 from ..check import run_check
+
+
+def _run_cli(command: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def _pyledger_check_cmd() -> list[str]:
@@ -35,12 +44,7 @@ def test_bean_check_success() -> None:
         assert not stdout.getvalue()
         assert not stderr.getvalue()
 
-        proc = subprocess.run(
-            [*_pyledger_check_cmd(), str(ledger)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = _run_cli([*_pyledger_check_cmd(), str(ledger)])
         assert proc.returncode == 0
         assert not proc.stdout
         assert not proc.stderr
@@ -61,18 +65,8 @@ def test_bean_check_failure_matches_upstream() -> None:
 2014-03-07 balance Assets:Cash  100 USD
 ''',
         )
-        pl_proc = subprocess.run(
-            [*_pyledger_check_cmd(), str(ledger)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        bc_proc = subprocess.run(
-            [*_beancount_check_cmd(), str(ledger)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        pl_proc = _run_cli([*_pyledger_check_cmd(), str(ledger)])
+        bc_proc = _run_cli([*_beancount_check_cmd(), str(ledger)])
         assert pl_proc.returncode == 1
         assert bc_proc.returncode == 1
         assert not pl_proc.stdout
@@ -89,18 +83,8 @@ def test_bean_check_json_matches_upstream() -> None:
 2024-01-02 balance Assets:Cash  10 USD
 ''',
         )
-        pl_proc = subprocess.run(
-            [*_pyledger_check_cmd(), '--json', str(ledger)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        bc_proc = subprocess.run(
-            [*_beancount_check_cmd(), '--json', str(ledger)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        pl_proc = _run_cli([*_pyledger_check_cmd(), '--json', str(ledger)])
+        bc_proc = _run_cli([*_beancount_check_cmd(), '--json', str(ledger)])
         assert pl_proc.returncode == 1
         assert not pl_proc.stderr
         assert pl_proc.stdout == bc_proc.stdout
@@ -127,20 +111,15 @@ def test_bean_check_auto_and_flags() -> None:
         assert not stdout.getvalue()
         assert not stderr.getvalue()
 
-        proc = subprocess.run(
-            [
-                *_pyledger_check_cmd(),
-                '--auto',
-                '--no-cache',
-                '--cache-filename',
-                str(Path(tmpdir) / 'cache'),
-                '--verbose',
-                str(ledger),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = _run_cli([
+            *_pyledger_check_cmd(),
+            '--auto',
+            '--no-cache',
+            '--cache-filename',
+            str(Path(tmpdir) / 'cache'),
+            '--verbose',
+            str(ledger),
+        ])
         assert proc.returncode == 0
         assert 'Operation:' in proc.stderr
 
@@ -148,17 +127,7 @@ def test_bean_check_auto_and_flags() -> None:
 def test_bean_check_missing_file() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         missing = str(Path(tmpdir) / 'missing.beancount')
-        pl_proc = subprocess.run(
-            [*_pyledger_check_cmd(), missing],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        bc_proc = subprocess.run(
-            [*_beancount_check_cmd(), missing],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        pl_proc = _run_cli([*_pyledger_check_cmd(), missing])
+        bc_proc = _run_cli([*_beancount_check_cmd(), missing])
         assert pl_proc.returncode == 1
         assert pl_proc.stderr == bc_proc.stderr

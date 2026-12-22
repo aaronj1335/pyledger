@@ -18,12 +18,14 @@ from .types import (
 
 
 def get_units(pos: Position | AnyPosting) -> Amount:
-    assert isinstance(pos.units, Amount), f'Expected Amount units, got {pos.units!r}'
+    if not isinstance(pos.units, Amount):
+        raise TypeError(f'Expected Amount units, got {pos.units!r}')
     return pos.units
 
 
 def get_cost(pos: Position | AnyPosting) -> Amount:
-    assert isinstance(pos.units, Amount), f'Expected Amount units, got {pos.units!r}'
+    if not isinstance(pos.units, Amount):
+        raise TypeError(f'Expected Amount units, got {pos.units!r}')
     cost = pos.cost
     if isinstance(cost, Cost):
         return Amount(cost.number * pos.units.number, cost.currency)
@@ -32,7 +34,8 @@ def get_cost(pos: Position | AnyPosting) -> Amount:
 
 def get_weight(pos: Position | AnyPosting) -> Amount:
     units = pos.units
-    assert isinstance(units, Amount), f'Expected Amount units, got {units!r}'
+    if not isinstance(units, Amount):
+        raise TypeError(f'Expected Amount units, got {units!r}')
     cost = pos.cost
     if isinstance(cost, Cost):
         return Amount(cost.number * units.number, cost.currency)
@@ -288,12 +291,10 @@ class Inventory:
         self,
         position: Position | AnyPosting,
     ) -> tuple[Position | None, MatchResult]:
-        assert isinstance(position.units, Amount), (
-            f'Expected Amount units, got {position.units!r}'
-        )
-        assert position.cost is None or isinstance(position.cost, Cost), (
-            f'Expected Cost or None, got {position.cost!r}'
-        )
+        if not isinstance(position.units, Amount):
+            raise TypeError(f'Expected Amount units, got {position.units!r}')
+        if position.cost is not None and not isinstance(position.cost, Cost):
+            raise TypeError(f'Expected Cost or None, got {position.cost!r}')
         return self.add_amount(position.units, position.cost)
 
     def add_inventory(self, other: Inventory) -> Inventory:

@@ -506,7 +506,8 @@ class _Builder:
                 if last_posting.meta is None:
                     last_posting = last_posting._replace(meta={})
                     postings[-1] = last_posting
-                assert last_posting.meta is not None
+                if last_posting.meta is None:
+                    raise RuntimeError('Expected posting metadata dictionary')
                 if item.key in last_posting.meta:
                     self.errors.append(
                         ParserError(
@@ -693,7 +694,8 @@ class _TokenParser:
 
     def _parse_statement(self) -> None:
         tok = self.peek()
-        assert tok is not None
+        if tok is None:
+            raise RuntimeError('Unexpected end of token stream')
         kind = tok.kind
         if kind == 'DATE':
             self._parse_directive()
@@ -1216,7 +1218,8 @@ class _TokenParser:
 
     def _parse_posting(self) -> AnyPosting:
         tok = self.peek()
-        assert tok is not None
+        if tok is None:
+            raise RuntimeError('Unexpected end of token stream')
         lineno = tok.lineno
         flag: str | None = None
         if tok.kind in _POSTING_FLAG_KINDS:

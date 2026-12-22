@@ -1,7 +1,7 @@
 import io
 import json
 import re
-import subprocess
+import subprocess  # ruff: ignore[suspicious-subprocess-import]
 import sys
 import tempfile
 import textwrap
@@ -386,13 +386,13 @@ def assert_bean_check_cli_matches_upstream(
     expect_valid: bool | None = None,
     strip_import_tb: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    pl_proc = subprocess.run(
+    pl_proc = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
         [sys.executable, '-m', 'pyledger.check', *extra_args, str(ledger_path)],
         capture_output=True,
         text=True,
         check=False,
     )
-    bc_proc = subprocess.run(
+    bc_proc = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
         [
             sys.executable,
             '-m',
