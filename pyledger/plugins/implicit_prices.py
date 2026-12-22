@@ -26,31 +26,39 @@ def add_implicit_prices(
     errors: list[LedgerError] = []
     new_price_entry_map: dict[tuple[object, str, Decimal, str], Price] = {}
     balances: dict[str, Inventory] = collections.defaultdict(Inventory)
+    txn_type = Transaction
+    reduced = MatchResult.REDUCED
 
     for entry in entries:
         new_entries.append(entry)
-        if not isinstance(entry, Transaction):
+        if type(entry) is not txn_type:
             continue
 
         for posting in entry.postings:
-            units = posting.units
-            cost = posting.cost
-            _, booking = balances[posting.account].add_position(posting)
+            cost = posting[2]
+            price = posting[3]
+            if cost is None and price is None:
+                continue
+            units = posting[1]
 
             price_entry: Price | None = None
-            if posting.price is not None:
+            if price is not None:
+                if cost is not None:
+                    balances[posting[0]].add_position(posting)
                 meta = new_metadata(entry.meta['filename'], entry.meta['lineno'])
                 meta[METADATA_FIELD] = 'from_price'
-                price_entry = Price(meta, entry.date, units.currency, posting.price)
-            elif cost is not None and booking != MatchResult.REDUCED:
-                meta = new_metadata(entry.meta['filename'], entry.meta['lineno'])
-                meta[METADATA_FIELD] = 'from_cost'
-                price_entry = Price(
-                    meta,
-                    entry.date,
-                    units.currency,
-                    Amount(cost.number, cost.currency),
-                )
+                price_entry = Price(meta, entry.date, units[1], price)
+            elif cost is not None:
+                _, booking = balances[posting[0]].add_position(posting)
+                if booking != reduced:
+                    meta = new_metadata(entry.meta['filename'], entry.meta['lineno'])
+                    meta[METADATA_FIELD] = 'from_cost'
+                    price_entry = Price(
+                        meta,
+                        entry.date,
+                        units[1],
+                        Amount(cost[0], cost[1]),
+                    )
 
             if price_entry is not None:
                 key = (

@@ -42,7 +42,7 @@ def pad(
     entries: Sequence[Directive],
     options_map: Options,
 ) -> tuple[list[Directive], list[LedgerError]]:
-    pads = [entry for entry in entries if isinstance(entry, Pad)]
+    pads = [entry for entry in entries if type(entry) is Pad]
     if not pads:
         return entries if isinstance(entries, list) else list(entries), []
 

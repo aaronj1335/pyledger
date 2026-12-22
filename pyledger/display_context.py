@@ -23,8 +23,8 @@ class Distribution:
     def empty(self) -> bool:
         return not self._hist
 
-    def update(self, value: int) -> None:
-        self._hist[value] = self._hist.get(value, 0) + 1
+    def update(self, value: int, count: int = 1) -> None:
+        self._hist[value] = self._hist.get(value, 0) + count
 
     def update_from(self, other: Distribution) -> None:
         for value, count in other._hist.items():
@@ -65,7 +65,10 @@ class _ContextBase:
             self.integer_max = max(self.integer_max, integer_digits)
 
     def update_raw_parts(
-        self, integer_digits: int, fractional_digits: int,  # ruff: ignore[unused-method-argument]
+        self,
+        integer_digits: int,
+        fractional_digits: int,  # ruff: ignore[unused-method-argument]
+        count: int = 1,  # ruff: ignore[unused-method-argument]
     ) -> None:
         self.integer_max = max(self.integer_max, integer_digits)
 
@@ -90,9 +93,11 @@ class _CurrencyContext(_ContextBase):
         if isinstance(exponent, int):
             self.fractional_dist.update(-exponent)
 
-    def update_raw_parts(self, integer_digits: int, fractional_digits: int) -> None:
-        super().update_raw_parts(integer_digits, fractional_digits)
-        self.fractional_dist.update(fractional_digits)
+    def update_raw_parts(
+        self, integer_digits: int, fractional_digits: int, count: int = 1,
+    ) -> None:
+        self.integer_max = max(self.integer_max, integer_digits)
+        self.fractional_dist.update(fractional_digits, count)
 
     def update_from(self, other: _ContextBase) -> None:
         super().update_from(other)
@@ -175,7 +180,9 @@ class DisplayContext:
             self.ccontexts[currency] = ctx
         ctx.update(number)
 
-    def update_raw(self, raw_number: str, currency: str = '__default__') -> None:
+    def update_raw(
+        self, raw_number: str, currency: str = '__default__', count: int = 1,
+    ) -> None:
         s = raw_number
         if ',' in s:
             s = s.replace(',', '')
@@ -193,7 +200,16 @@ class DisplayContext:
         if ctx is None:
             ctx = _CurrencyContext()
             self.ccontexts[currency] = ctx
-        ctx.update_raw_parts(int_digits, frac_digits)
+        ctx.update_raw_parts(int_digits, frac_digits, count)
+
+    def update_digits(
+        self, currency: str, integer_digits: int, fractional_digits: int, count: int,
+    ) -> None:
+        ctx = self.ccontexts.get(currency)
+        if ctx is None:
+            ctx = _CurrencyContext()
+            self.ccontexts[currency] = ctx
+        ctx.update_raw_parts(integer_digits, fractional_digits, count)
 
     def update_from(self, other: DisplayContext) -> None:
         for currency, other_ctx in other.ccontexts.items():

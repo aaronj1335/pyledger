@@ -84,6 +84,11 @@ def is_valid(string: str) -> bool:
     )
 
 
+_ASCII_REST_RE = re.compile(
+    r'[A-Z0-9][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)*',
+)
+
+
 def is_valid_account_for_roots(
     string: str,
     valid_roots: frozenset[str],
@@ -91,12 +96,13 @@ def is_valid_account_for_roots(
     sep_index = string.find(SEP)
     if sep_index <= 0:
         return False
-    root_part = string[:sep_index]
-    if root_part not in valid_roots:
+    if string[:sep_index] not in valid_roots:
         return False
     rest = string[sep_index + 1:]
     if not rest:
         return False
+    if rest.isascii():
+        return _ASCII_REST_RE.fullmatch(rest) is not None
     return all(is_valid_component(part) for part in rest.split(SEP))
 
 

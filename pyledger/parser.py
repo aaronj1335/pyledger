@@ -2,19 +2,19 @@ import collections
 import datetime
 import os
 import re
-import textwrap
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import account as account_mod
 from . import options as options_mod
 from .display_context import DisplayContext
 from .flags import FLAG_OKAY
-from .lexer import Token, lex_string
+from .gc_pause import gc_paused
 from .number import MISSING, ZERO
 from .types import (
     EMPTY_SET,
+    SORT_ORDER,
     Amount,
     AnyPosting,
     Balance,
@@ -47,6 +47,9 @@ from .types import (
     new_metadata,
 )
 
+if TYPE_CHECKING:
+    from .lexer import Token
+
 MERGE_COST = '***'
 
 
@@ -68,47 +71,43 @@ class TagsLinks(NamedTuple):
 
 _IGNORED_COL0 = frozenset('*:#;!&%?')
 
+_ACCT = r'[A-Z][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)+'
+_CUR = r"[A-Z][A-Z0-9'._\-]*[A-Z0-9]"
+_SNUM = r'-?\d+(?:,\d+)*(?:\.\d*)?'
+_UNUM = r'\d+(?:,\d+)*(?:\.\d*)?'
+_DATE = r'\d{4}-\d{2}-\d{2}'
+_EOL = r'[ \t]*(?:;.*)?$'
+
 _FAST_PRICE_RE = re.compile(
-    r'^(\d{4}-\d{2}-\d{2})[ \t]+price[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]+"
-    r'(-?\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]*(?:;.*)?$",
+    rf'({_DATE})[ \t]+price[ \t]+({_CUR})[ \t]+({_SNUM})[ \t]+({_CUR}){_EOL}',
 )
 _FAST_OPEN_RE = re.compile(
-    r'^(\d{4}-\d{2}-\d{2})[ \t]+open[ \t]+'
-    r'([A-Z][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)+)'
-    r"(?:[ \t]+([A-Z][A-Z0-9'._\-]*[A-Z0-9](?:,[A-Z][A-Z0-9'._\-]*[A-Z0-9])*))?"
-    r'[ \t]*(?:;.*)?$',
+    rf'({_DATE})[ \t]+open[ \t]+({_ACCT})'
+    rf'(?:[ \t]+({_CUR}(?:,{_CUR})*))?{_EOL}',
 )
 _FAST_BALANCE_RE = re.compile(
-    r'^(\d{4}-\d{2}-\d{2})[ \t]+balance[ \t]+'
-    r'([A-Z][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)+)[ \t]+'
-    r'(-?\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]*(?:;.*)?$",
+    rf'({_DATE})[ \t]+balance[ \t]+({_ACCT})[ \t]+({_SNUM})[ \t]+({_CUR}){_EOL}',
 )
 _FAST_TXN_RE = re.compile(
-    r'^(\d{4}-\d{2}-\d{2})[ \t]+(\*|!)[ \t]+'
-    r'"([^"\\]*)"(?:[ \t]+"([^"\\]*)")?[ \t]*(?:;.*)?$',
+    rf'({_DATE})[ \t]+(\*|!|txn)'
+    r'(?:[ \t]+"([^"\\]*)")?(?:[ \t]+"([^"\\]*)")?'
+    rf'((?:[ \t]+[#^][A-Za-z0-9\-_/.]+)*){_EOL}',
 )
 _FAST_POSTING_RE = re.compile(
-    r'^[ \t]+([A-Z][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)+)[ \t]+'
-    r'(-?\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]*(?:;.*)?$",
-)
-_FAST_COST_POSTING_RE = re.compile(
-    r'^[ \t]+([A-Z][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)+)[ \t]+'
-    r'(-?\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]+"
-    r'\{[ \t]*(\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])"
-    r'(?:[ \t]*,[ \t]*(\d{4}-\d{2}-\d{2}))?[ \t]*\}'
-    r'(?:[ \t]+@[ \t]+(\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9]))?[ \t]*(?:;.*)?$",
+    rf'[ \t]+(?:([*!&#?%])[ \t]+)?({_ACCT})'
+    rf'(?:[ \t]+({_SNUM})[ \t]+({_CUR}))?'
+    rf'(?:[ \t]+(\{{\{{?)[ \t]*(?:({_UNUM})[ \t]+({_CUR})'
+    rf'(?:[ \t]*,[ \t]*({_DATE}))?[ \t]*)?(\}}\}}?))?'
+    rf'(?:[ \t]+(@@?)[ \t]+({_UNUM})[ \t]+({_CUR}))?{_EOL}',
 )
 _FAST_META_RE = re.compile(
-    r'^[ \t]+([a-z][a-zA-Z0-9\-_]+):'
-    r'(?:[ \t]+(?:"([^"\\]*)"|(-?\d+(?:\.\d+)?)))?[ \t]*(?:;.*)?$',
+    r'[ \t]+([a-z][a-zA-Z0-9\-_]+):'
+    rf'(?:[ \t]+(?:"([^"\\]*)"|({_DATE})|({_SNUM})|(TRUE|FALSE)))?{_EOL}',
 )
+_SNUM_FULL_RE = re.compile(_SNUM + r'\Z')
+_CUR_FULL_RE = re.compile(_CUR + r'\Z')
+_FAST_KIND: dict[str, int] = {'*': 1, '!': 1, 't': 1, 'p': 2, 'o': 3, 'b': 4}
+_EMPTY_COST_SPEC = CostSpec(MISSING, None, MISSING, None, None, False)
 
 
 class _ParseSyntaxError(Exception):
@@ -136,6 +135,9 @@ class _Builder:
         self.dcontext: DisplayContext = self.options['dcontext']
         self.commodities: set[str] = self.options['commodities']
         self.date_cache: dict[str, datetime.date] = {}
+        self.dc_triples: list[tuple[str, int, int]] = []
+        self.sort_keys: list[tuple[datetime.date, int, Any]] = []
+        self.in_order: bool = True
 
     def _compute_valid_roots(self) -> frozenset[str]:
         return frozenset((
@@ -557,6 +559,15 @@ class _Builder:
         )
 
     def finalize(self) -> tuple[list[RawDirective], list[LedgerError], Options]:
+        if self.dc_triples:
+            commodities = self.commodities
+            update_digits = self.dcontext.update_digits
+            for (cur, int_digits, frac_digits), count in collections.Counter(
+                self.dc_triples,
+            ).items():
+                commodities.add(cur)
+                update_digits(cur, int_digits, frac_digits, count)
+            self.dc_triples.clear()
         for tag in self.tags:
             self.errors.append(
                 ParserError(
@@ -581,8 +592,18 @@ class _Builder:
                 self.dcontext.set_fixed_precision(currency, -exponent)
 
         self.options['dcontext'] = self.dcontext
+        entries = self.entries
+        keys = self.sort_keys
+        if len(keys) == len(entries):
+            if self.in_order:
+                sorted_entries = entries
+            else:
+                order = sorted(range(len(entries)), key=keys.__getitem__)
+                sorted_entries = [entries[i] for i in order]
+        else:
+            sorted_entries = sorted(entries, key=entry_sortkey)
         return (
-            sorted(self.entries, key=entry_sortkey),
+            sorted_entries,
             self.errors,
             self.options,
         )
@@ -1384,7 +1405,18 @@ def parse_string(
     filename: str | None = None,
     dedent: bool = False,
 ) -> tuple[list[RawDirective], list[LedgerError], Options]:
+    with gc_paused():
+        return _parse_string(string, filename, dedent)
+
+
+def _parse_string(
+    string: str,
+    filename: str | None,
+    dedent: bool,
+) -> tuple[list[RawDirective], list[LedgerError], Options]:
     if dedent:
+        import textwrap
+
         string = textwrap.dedent(string)
     fname = filename if filename is not None else '<string>'
     builder = _Builder(fname)
@@ -1393,94 +1425,573 @@ def parse_string(
     total = len(lines)
     idx = 0
 
+    tnew: Any = tuple.__new__
+    price_match = _FAST_PRICE_RE.match
+    open_match = _FAST_OPEN_RE.match
+    balance_match = _FAST_BALANCE_RE.match
+    txn_match = _FAST_TXN_RE.match
+    snum_full = _SNUM_FULL_RE.match
+    cur_full = _CUR_FULL_RE.match
+    posting_match = _FAST_POSTING_RE.match
+    meta_match = _FAST_META_RE.match
+    kind_get = _FAST_KIND.get
+    accounts = builder.accounts
+    accounts_get = accounts.get
+    date_cache = builder.date_cache
+    date_get = date_cache.get
+    parse_date = builder.parse_date_fast
+    entries = builder.entries
+    entries_append = entries.append
+    sort_keys = builder.sort_keys
+    keys_append = sort_keys.append
+    errors = builder.errors
+    commodities_add = builder.commodities.add
+    dc_triples = builder.dc_triples
+    dct_append = dc_triples.append
+    bmeta = builder.meta
+    btags = builder.tags
+    cur_amounts: dict[
+        str, dict[str, tuple[Amount, tuple[str, int, int]]],
+    ] = {}
+    cur_amounts_get = cur_amounts.get
+    decimal_cache: dict[str, Decimal] = {}
+    decimal_get = decimal_cache.get
+    dc_intern: dict[tuple[str, int, int], tuple[str, int, int]] = {}
+    dc_intern_get = dc_intern.get
+    empty_set = EMPTY_SET
+    empty_cost = _EMPTY_COST_SPEC
+    zero = ZERO
+    sort_order_get = SORT_ORDER.get
+    ws = {' ', '\t'}
+    ignored = _IGNORED_COL0
+    in_order = True
+    prev_d = datetime.date.min
+    prev_ord = -99
+    prev_ln: Any = -1
+
+    def make_decimal(num: str) -> Decimal:
+        neg = num[0] == '-'
+        s = num[1:] if neg else num
+        pos = decimal_get(s)
+        if pos is None:
+            clean = s.replace(',', '') if ',' in s else s
+            pos = Decimal(clean)
+            decimal_cache[s] = pos
+        return -pos if neg else pos
+
+    def make_dc_triple(num: str, cur: str) -> tuple[str, int, int]:
+        clean = num.replace(',', '') if ',' in num else num
+        start = 1 if clean[0] in '-+' else 0
+        dot = clean.find('.', start)
+        if dot == -1:
+            frac_digits = 0
+            int_part = clean[start:].lstrip('0')
+            int_digits = len(int_part) if int_part else 1
+        else:
+            frac_digits = len(clean) - dot - 1
+            int_part = clean[start:dot].lstrip('0')
+            int_digits = len(int_part) if int_part else 0
+        triple = (cur, int_digits, frac_digits)
+        interned = dc_intern_get(triple)
+        if interned is None:
+            dc_intern[triple] = triple
+            return triple
+        return interned
+
+    def get_amount_entry(
+        num: str, cur: str,
+    ) -> tuple[Amount, tuple[str, int, int]]:
+        by_cur = cur_amounts_get(cur)
+        if by_cur is None:
+            by_cur = {}
+            cur_amounts[cur] = by_cur
+        entry = by_cur.get(num)
+        if entry is None:
+            amt = tnew(Amount, (make_decimal(num), cur))
+            dc = make_dc_triple(num, cur)
+            entry = (amt, dc)
+            by_cur[num] = entry
+        return entry
+
     while idx < total:
         line = lines[idx]
         if not line:
             idx += 1
             continue
         ch0 = line[0]
-        if ch0 in _IGNORED_COL0:
+        if ch0 in ignored:
             idx += 1
             continue
-        if ch0 in {' ', '\t'} and not line.strip():
+        if ch0 in ws and not line.strip():
             idx += 1
             continue
 
         lineno = idx + 1
 
-        if ch0.isdigit():
-            m = _FAST_PRICE_RE.match(line)
-            if m is not None and not _next_is_indented(lines, idx + 1, total):
-                d = builder.parse_date_fast(m.group(1))
-                if d is not None:
-                    cur = m.group(2)
-                    num_str = m.group(3)
-                    quote_cur = m.group(4)
-                    builder.commodities.add(cur)
-                    builder.commodities.add(quote_cur)
-                    builder.dcontext.update_raw(num_str, quote_cur)
-                    builder.entries.append(
-                        Price(
-                            new_metadata(fname, lineno),
-                            d,
-                            cur,
-                            Amount(Decimal(num_str), quote_cur),
-                        ),
-                    )
-                    idx += 1
-                    continue
+        if '0' <= ch0 <= '9':
+            c11 = line[11:12]
+            kind = kind_get(c11, -1) if line[10:11] == ' ' and c11 not in ws else 0
 
-            m = _FAST_TXN_RE.match(line)
-            if m is not None:
-                d = builder.parse_date_fast(m.group(1))
-                if d is not None:
-                    flag = m.group(2)
-                    s1 = m.group(3)
-                    s2 = m.group(4)
-                    payee: str | None = s1 if s2 is not None else None
-                    narration: str = s2 if s2 is not None else s1
-                    end_idx, txn = _try_fast_transaction(
-                        lines, idx, total, lineno, d, flag, payee, narration, builder,
-                    )
-                    if txn is not None:
-                        builder.entries.append(txn)
-                        idx = end_idx
+            if kind == 1 or kind == 0:
+                hdr_ok = False
+                dstr = ''
+                d: datetime.date | None = None
+                flag = ''
+                s1: str | None = None
+                s2: str | None = None
+                tl_str = ''
+                if (
+                    kind == 1
+                    and c11 != 't'
+                    and line[12:14] == ' "'
+                    and line[-1] == '"'
+                    and '\\' not in line
+                ):
+                    end_idx = len(line) - 1
+                    q = line.find('"', 14)
+                    if q == end_idx:
+                        dstr = line[:10]
+                        flag = c11
+                        s1 = line[14:end_idx]
+                        hdr_ok = True
+                    elif (
+                        q != -1
+                        and line[q + 1:q + 3] == ' "'
+                        and line.find('"', q + 3) == end_idx
+                    ):
+                        dstr = line[:10]
+                        flag = c11
+                        s1 = line[14:q]
+                        s2 = line[q + 3:end_idx]
+                        hdr_ok = True
+                    if hdr_ok:
+                        d = date_get(dstr)
+                        if d is None:
+                            if (
+                                dstr[4] == '-'
+                                and dstr[7] == '-'
+                                and dstr.isascii()
+                                and dstr[:4].isdigit()
+                                and dstr[5:7].isdigit()
+                                and dstr[8:10].isdigit()
+                            ):
+                                d = parse_date(dstr)
+                            if d is None:
+                                hdr_ok = False
+                if not hdr_ok:
+                    m = txn_match(line)
+                    if m is not None:
+                        dstr, flag, s1, s2, tl_str = m.groups()
+                        d = date_get(dstr)
+                        if d is None:
+                            d = parse_date(dstr)
+                        if d is not None:
+                            hdr_ok = True
+                if hdr_ok and d is not None:
+                    if flag == 'txn':
+                        flag = FLAG_OKAY
+                    mark = len(dc_triples)
+                    meta: Meta = {'filename': fname, 'lineno': lineno}
+                    tmeta: Meta = {} if bmeta else meta
+                    postings: list[Any] = []
+                    has_raw = False
+                    last_meta: Meta | None = None
+                    j = idx + 1
+                    ok = True
+                    while j < total:
+                        pline = lines[j]
+                        if not pline or pline[0] not in ws:
+                            break
+                        toks = pline.split()
+                        ntok = len(toks)
+                        if ntok == 3:
+                            a0, num, cur = toks
+                            acct = accounts_get(a0)
+                            if acct is not None:
+                                rem_len = len(pline) - pline.count(' ')
+                                tok_len = len(a0) + len(num) + len(cur)
+                                if rem_len == tok_len or (
+                                    rem_len > tok_len
+                                    and rem_len - pline.count('\t') == tok_len
+                                ):
+                                    by_cur = cur_amounts_get(cur)
+                                    if by_cur is None and cur_full(cur) is not None:
+                                        by_cur = {}
+                                        cur_amounts[cur] = by_cur
+                                    if by_cur is not None:
+                                        cached = by_cur.get(num)
+                                        if cached is not None:
+                                            units: Amount | None = cached[0]
+                                            dc_t: tuple[str, int, int] = cached[1]
+                                        else:
+                                            units = None
+                                            dc_t = ('', 0, 0)
+                                            neg = num[0] == '-'
+                                            s = num[1:] if neg else num
+                                            if s and ',' not in s and s.isascii():
+                                                left, dot, right = s.partition('.')
+                                                if left.isdigit() and (
+                                                    not right or right.isdigit()
+                                                ):
+                                                    pos = decimal_get(s)
+                                                    if pos is None:
+                                                        pos = Decimal(s)
+                                                        decimal_cache[s] = pos
+                                                    dec = -pos if neg else pos
+                                                    units = tnew(Amount, (dec, cur))
+                                                    if dot:
+                                                        frac_d = len(right)
+                                                        if left[0] != '0':
+                                                            int_d = len(left)
+                                                        else:
+                                                            int_d = len(
+                                                                left.lstrip('0'),
+                                                            )
+                                                    else:
+                                                        frac_d = 0
+                                                        if left[0] != '0':
+                                                            int_d = len(left)
+                                                        else:
+                                                            ip = left.lstrip('0')
+                                                            int_d = (
+                                                                len(ip) if ip else 1
+                                                            )
+                                                    dc_t = (cur, int_d, frac_d)
+                                                    interned_dc = dc_intern_get(dc_t)
+                                                    if interned_dc is None:
+                                                        dc_intern[dc_t] = dc_t
+                                                    else:
+                                                        dc_t = interned_dc
+                                                    by_cur[num] = (units, dc_t)
+                                            elif snum_full(num) is not None:
+                                                units = tnew(
+                                                    Amount,
+                                                    (make_decimal(num), cur),
+                                                )
+                                                dc_t = make_dc_triple(num, cur)
+                                                by_cur[num] = (units, dc_t)
+                                        if units is not None:
+                                            dct_append(dc_t)
+                                            last_meta = {
+                                                'filename': fname,
+                                                'lineno': j + 1,
+                                            }
+                                            postings.append(tnew(
+                                                Posting,
+                                                (
+                                                    acct,
+                                                    units,
+                                                    None,
+                                                    None,
+                                                    None,
+                                                    last_meta,
+                                                ),
+                                            ))
+                                            j += 1
+                                            continue
+                        elif ntok == 1:
+                            a0 = toks[0]
+                            acct = accounts_get(a0)
+                            if acct is not None:
+                                rem_len = len(pline) - pline.count(' ')
+                                tok_len = len(a0)
+                                if rem_len == tok_len or (
+                                    rem_len > tok_len
+                                    and rem_len - pline.count('\t') == tok_len
+                                ):
+                                    last_meta = {'filename': fname, 'lineno': j + 1}
+                                    postings.append(tnew(
+                                        RawPosting,
+                                        (acct, None, None, None, None, last_meta),
+                                    ))
+                                    has_raw = True
+                                    j += 1
+                                    continue
+                        pm = posting_match(pline)
+                        if pm is not None:
+                            (
+                                pflag, acct, unum, ucur, copen, cnum, ccur,
+                                cdate, cclose, pat, pnum, pcur,
+                            ) = pm.groups()
+                            acct_i = accounts_get(acct)
+                            if acct_i is None:
+                                if acct[:acct.find(':')] not in builder.valid_roots:
+                                    ok = False
+                                    break
+                                accounts[acct] = acct
+                            else:
+                                acct = acct_i
+                            last_meta = {'filename': fname, 'lineno': j + 1}
+                            if unum is None:
+                                if copen is not None or pat is not None:
+                                    ok = False
+                                    break
+                                postings.append(tnew(
+                                    RawPosting,
+                                    (acct, None, None, None, pflag, last_meta),
+                                ))
+                                has_raw = True
+                                j += 1
+                                continue
+                            units, dc_t = get_amount_entry(unum, ucur)
+                            dct_append(dc_t)
+                            if copen is None:
+                                if pat is None:
+                                    postings.append(tnew(
+                                        Posting,
+                                        (acct, units, None, None, pflag, last_meta),
+                                    ))
+                                    j += 1
+                                    continue
+                                cost = None
+                            else:
+                                if len(copen) != len(cclose):
+                                    ok = False
+                                    break
+                                if cnum is None:
+                                    cost = empty_cost
+                                else:
+                                    dct_append(make_dc_triple(cnum, ccur))
+                                    cdec = make_decimal(cnum)
+                                    cd = None
+                                    if cdate is not None:
+                                        cd = date_get(cdate)
+                                        if cd is None:
+                                            cd = parse_date(cdate)
+                                            if cd is None:
+                                                ok = False
+                                                break
+                                    if len(copen) == 1:
+                                        cost = tnew(
+                                            CostSpec,
+                                            (cdec, None, ccur, cd, None, False),
+                                        )
+                                    else:
+                                        cost = tnew(
+                                            CostSpec,
+                                            (zero, cdec, ccur, cd, None, False),
+                                        )
+                            price = None
+                            if pat is not None:
+                                if ccur is not None and pcur != ccur:
+                                    ok = False
+                                    break
+                                if len(pat) == 1:
+                                    price, pdc_t = get_amount_entry(pnum, pcur)
+                                    dct_append(pdc_t)
+                                else:
+                                    dct_append(make_dc_triple(pnum, pcur))
+                                    unum_d = units[0]
+                                    price = tnew(Amount, (
+                                        zero if unum_d == zero
+                                        else make_decimal(pnum) / abs(unum_d),
+                                        pcur,
+                                    ))
+                            if cost is None:
+                                postings.append(tnew(
+                                    Posting,
+                                    (acct, units, None, price, pflag, last_meta),
+                                ))
+                            else:
+                                postings.append(tnew(
+                                    RawPosting,
+                                    (acct, units, cost, price, pflag, last_meta),
+                                ))
+                                has_raw = True
+                            j += 1
+                            continue
+
+                        mm = meta_match(pline)
+                        if mm is not None:
+                            key, sval, dval, nval, bval = mm.groups()
+                            if sval is not None:
+                                val: Any = sval
+                            elif dval is not None:
+                                val = date_get(dval)
+                                if val is None:
+                                    val = parse_date(dval)
+                                    if val is None:
+                                        ok = False
+                                        break
+                            elif nval is not None:
+                                val = make_decimal(nval)
+                            elif bval is not None:
+                                val = bval == 'TRUE'
+                            else:
+                                val = None
+                            target = tmeta if last_meta is None else last_meta
+                            if key in target:
+                                ok = False
+                                break
+                            target[key] = val
+                            j += 1
+                            continue
+
+                        stripped = pline.strip()
+                        if not stripped:
+                            break
+                        if stripped[0] == ';':
+                            j += 1
+                            continue
+                        ok = False
+                        break
+
+                    if ok:
+                        if bmeta:
+                            for mkey, vlist in bmeta.items():
+                                meta[mkey] = vlist[-1]
+                            if tmeta:
+                                meta.update(tmeta)
+                        if tl_str:
+                            tags: set[str] = set()
+                            links: set[str] = set()
+                            for tok in tl_str.split():
+                                if tok[0] == '#':
+                                    tags.add(tok[1:])
+                                else:
+                                    links.add(tok[1:])
+                            if btags:
+                                tags.update(btags)
+                            ftags = frozenset(tags) if tags else empty_set
+                            flinks = frozenset(links) if links else empty_set
+                        else:
+                            ftags = frozenset(btags) if btags else empty_set
+                            flinks = empty_set
+                        entries_append(tnew(
+                            RawTransaction if has_raw else Transaction,
+                            (
+                                meta, d, flag,
+                                s1 if s2 is not None else None,
+                                s2 if s2 is not None
+                                else (s1 if s1 is not None else ''),
+                                ftags, flinks, postings,
+                            ),
+                        ))
+                        ln = meta['lineno'] if bmeta else lineno
+                        keys_append((d, 0, ln))
+                        if in_order:
+                            if bmeta:
+                                in_order = False
+                            elif d > prev_d or (
+                                d == prev_d
+                                and (prev_ord < 0 or (prev_ord == 0 and ln >= prev_ln))
+                            ):
+                                prev_d = d
+                                prev_ord = 0
+                                prev_ln = ln
+                            else:
+                                in_order = False
+                        idx = j
+                        continue
+                    del dc_triples[mark:]
+
+            if (kind == 2 or kind == 0) and not (
+                idx + 1 < total
+                and lines[idx + 1][:1] in ws
+                and lines[idx + 1].strip()
+            ):
+                m = price_match(line)
+                if m is not None:
+                    dstr, cur, num_str, quote_cur = m.groups()
+                    d = date_get(dstr)
+                    if d is None:
+                        d = parse_date(dstr)
+                    if d is not None:
+                        commodities_add(cur)
+                        amt, dc_t = get_amount_entry(num_str, quote_cur)
+                        dct_append(dc_t)
+                        entries_append(tnew(
+                            Price, ({'filename': fname, 'lineno': lineno}, d, cur, amt),
+                        ))
+                        keys_append((d, 0, lineno))
+                        if in_order:
+                            if d > prev_d or (
+                                d == prev_d
+                                and (
+                                    prev_ord < 0
+                                    or (prev_ord == 0 and lineno >= prev_ln)
+                                )
+                            ):
+                                prev_d = d
+                                prev_ord = 0
+                                prev_ln = lineno
+                            else:
+                                in_order = False
+                        idx += 1
                         continue
 
-            m = _FAST_OPEN_RE.match(line)
-            if m is not None and not _next_is_indented(lines, idx + 1, total):
-                d = builder.parse_date_fast(m.group(1))
-                if d is not None:
-                    acct = builder.check_account(lineno, m.group(2))
-                    curs_str = m.group(3)
-                    curs = curs_str.split(',') if curs_str else None
-                    builder.entries.append(
-                        Open(new_metadata(fname, lineno), d, acct, curs, None),
-                    )
-                    idx += 1
-                    continue
-
-            m = _FAST_BALANCE_RE.match(line)
-            if m is not None and not _next_is_indented(lines, idx + 1, total):
-                d = builder.parse_date_fast(m.group(1))
-                if d is not None:
-                    acct = builder.check_account(lineno, m.group(2))
-                    num_str = m.group(3)
-                    cur = m.group(4)
-                    builder.commodities.add(cur)
-                    builder.dcontext.update_raw(num_str, cur)
-                    builder.entries.append(
-                        Balance(
-                            new_metadata(fname, lineno),
+            if (kind == 3 or kind == 0) and not (
+                idx + 1 < total
+                and lines[idx + 1][:1] in ws
+                and lines[idx + 1].strip()
+            ):
+                m = open_match(line)
+                if m is not None:
+                    dstr, acct, curs_str = m.groups()
+                    d = date_get(dstr)
+                    if d is None:
+                        d = parse_date(dstr)
+                    if d is not None:
+                        acct = builder.check_account(lineno, acct)
+                        entries_append(tnew(Open, (
+                            {'filename': fname, 'lineno': lineno},
                             d,
                             acct,
-                            Amount(Decimal(num_str), cur),
+                            curs_str.split(',') if curs_str else None,
                             None,
-                            None,
-                        ),
-                    )
-                    idx += 1
-                    continue
+                        )))
+                        keys_append((d, -2, lineno))
+                        if in_order:
+                            if d > prev_d or (
+                                d == prev_d
+                                and (
+                                    prev_ord < -2
+                                    or (prev_ord == -2 and lineno >= prev_ln)
+                                )
+                            ):
+                                prev_d = d
+                                prev_ord = -2
+                                prev_ln = lineno
+                            else:
+                                in_order = False
+                        idx += 1
+                        continue
+
+            if (kind == 4 or kind == 0) and not (
+                idx + 1 < total
+                and lines[idx + 1][:1] in ws
+                and lines[idx + 1].strip()
+            ):
+                m = balance_match(line)
+                if m is not None:
+                    dstr, acct, num_str, cur = m.groups()
+                    d = date_get(dstr)
+                    if d is None:
+                        d = parse_date(dstr)
+                    if d is not None:
+                        acct = builder.check_account(lineno, acct)
+                        amt, dc_t = get_amount_entry(num_str, cur)
+                        dct_append(dc_t)
+                        entries_append(tnew(Balance, (
+                            {'filename': fname, 'lineno': lineno},
+                            d, acct, amt, None, None,
+                        )))
+                        keys_append((d, -1, lineno))
+                        if in_order:
+                            if d > prev_d or (
+                                d == prev_d
+                                and (
+                                    prev_ord < -1
+                                    or (prev_ord == -1 and lineno >= prev_ln)
+                                )
+                            ):
+                                prev_d = d
+                                prev_ord = -1
+                                prev_ln = lineno
+                            else:
+                                in_order = False
+                        idx += 1
+                        continue
 
         block_start = idx
         in_multiline = _advance_quote_state(line, False)
@@ -1490,7 +2001,7 @@ def parse_string(
             idx += 1
         while idx < total:
             nxt = lines[idx]
-            if not nxt or nxt[0] not in {' ', '\t'} or not nxt.strip():
+            if not nxt or nxt[0] not in ws or not nxt.strip():
                 break
             in_multiline = _advance_quote_state(nxt, False)
             idx += 1
@@ -1502,176 +2013,41 @@ def parse_string(
         chunk = '\n'.join(lines[block_start:idx]) + suffix
         long_max = builder.options['long_string_maxlines']
         max_lines = long_max if isinstance(long_max, int) else 64
+        from .lexer import lex_string
+
         tokens = list(
             lex_string(
                 chunk,
                 filename=fname,
-                errors=builder.errors,
+                errors=errors,
                 long_string_maxlines=max_lines,
                 start_lineno=block_start + 1,
             ),
         )
+        before = len(entries)
         _TokenParser(tokens, builder).parse_all()
+        for entry in entries[before:]:
+            ed = entry.date
+            eo = sort_order_get(type(entry), 0)
+            el = entry.meta['lineno']
+            keys_append((ed, eo, el))
+            if in_order:
+                try:
+                    ordered = ed > prev_d or (
+                        ed == prev_d
+                        and (eo > prev_ord or (eo == prev_ord and el >= prev_ln))
+                    )
+                except TypeError:
+                    ordered = False
+                if ordered:
+                    prev_d = ed
+                    prev_ord = eo
+                    prev_ln = el
+                else:
+                    in_order = False
 
+    builder.in_order = in_order
     return builder.finalize()
-
-
-def _try_fast_transaction(
-    lines: list[str],
-    header_idx: int,
-    total: int,
-    header_lineno: int,
-    txn_date: datetime.date,
-    flag: str,
-    payee: str | None,
-    narration: str,
-    builder: _Builder,
-) -> tuple[int, Transaction | RawTransaction | None]:
-    fname = builder.filename
-    idx = header_idx + 1
-    postings: list[AnyPosting] = []
-    explicit_meta: Meta = {}
-    has_raw = False
-    last_posting: AnyPosting | None = None
-    dc_updates: list[tuple[str, str]] = []
-    accounts = builder.accounts
-    valid_roots = builder.valid_roots
-    new_accounts: list[str] = []
-
-    while idx < total:
-        line = lines[idx]
-        if not line:
-            break
-        ch0 = line[0]
-        if ch0 not in {' ', '\t'}:
-            break
-        stripped = line.lstrip(' \t')
-        if not stripped:
-            break
-        if stripped[0] == ';':
-            idx += 1
-            continue
-
-        line_no = idx + 1
-        m = _FAST_POSTING_RE.match(line)
-        if m is not None:
-            acct_raw = m.group(1)
-            acct = accounts.get(acct_raw)
-            if acct is None:
-                if acct_raw[:acct_raw.find(':')] not in valid_roots:
-                    return header_idx, None
-                acct = acct_raw
-                new_accounts.append(acct)
-            num_str = m.group(2)
-            cur = m.group(3)
-            dc_updates.append((num_str, cur))
-            p: AnyPosting = Posting(
-                acct,
-                Amount(Decimal(num_str), cur),
-                None,
-                None,
-                None,
-                {'filename': fname, 'lineno': line_no},
-            )
-            postings.append(p)
-            last_posting = p
-            idx += 1
-            continue
-
-        m = _FAST_COST_POSTING_RE.match(line)
-        if m is not None:
-            acct_raw = m.group(1)
-            acct = accounts.get(acct_raw)
-            if acct is None:
-                if acct_raw[:acct_raw.find(':')] not in valid_roots:
-                    return header_idx, None
-                acct = acct_raw
-                new_accounts.append(acct)
-            num_str = m.group(2)
-            cur = m.group(3)
-            cost_num_str = m.group(4)
-            cost_cur = m.group(5)
-            cost_date_str = m.group(6)
-            price_num_str = m.group(7)
-            price_cur = m.group(8)
-            cost_date: datetime.date | None = None
-            if cost_date_str is not None:
-                cost_date = builder.parse_date_fast(cost_date_str)
-                if cost_date is None:
-                    return header_idx, None
-            if price_cur is not None and price_cur != cost_cur:
-                return header_idx, None
-            dc_updates.extend(((num_str, cur), (cost_num_str, cost_cur)))
-            price_amt: Amount | None = None
-            if price_num_str is not None and price_cur is not None:
-                dc_updates.append((price_num_str, price_cur))
-                price_amt = Amount(Decimal(price_num_str), price_cur)
-            has_raw = True
-            p = RawPosting(
-                acct,
-                Amount(Decimal(num_str), cur),
-                CostSpec(
-                    Decimal(cost_num_str), None, cost_cur, cost_date, None, False,
-                ),
-                price_amt,
-                None,
-                {'filename': fname, 'lineno': line_no},
-            )
-            postings.append(p)
-            last_posting = p
-            idx += 1
-            continue
-
-        m = _FAST_META_RE.match(line)
-        if m is not None:
-            key = m.group(1)
-            str_val = m.group(2)
-            num_val = m.group(3)
-            val: Any = (
-                str_val
-                if str_val is not None
-                else (Decimal(num_val) if num_val is not None else None)
-            )
-            if last_posting is None:
-                if key in explicit_meta:
-                    return header_idx, None
-                explicit_meta[key] = val
-            else:
-                if last_posting.meta is None or key in last_posting.meta:
-                    return header_idx, None
-                last_posting.meta[key] = val
-            idx += 1
-            continue
-
-        return header_idx, None
-
-    if new_accounts:
-        for acct in new_accounts:
-            accounts[acct] = acct
-    dc_update_raw = builder.dcontext.update_raw
-    commodities = builder.commodities
-    for num_str, cur in dc_updates:
-        commodities.add(cur)
-        dc_update_raw(num_str, cur)
-
-    meta: Meta = {'filename': fname, 'lineno': header_lineno}
-    if builder.meta:
-        for k, vlist in builder.meta.items():
-            meta[k] = vlist[-1]
-    if explicit_meta:
-        meta.update(explicit_meta)
-    tags = frozenset(builder.tags) if builder.tags else EMPTY_SET
-
-    if not has_raw:
-        typed_postings: list[Posting] = [
-            p for p in postings if isinstance(p, Posting)
-        ]
-        return idx, Transaction(
-            meta, txn_date, flag, payee, narration, tags, EMPTY_SET, typed_postings,
-        )
-    return idx, RawTransaction(
-        meta, txn_date, flag, payee, narration, tags, EMPTY_SET, postings,
-    )
 
 
 def parse_file(

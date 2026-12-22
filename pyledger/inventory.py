@@ -4,16 +4,18 @@ import enum
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from decimal import Decimal
-from typing import cast
+from typing import Any, cast
 
 from .display_context import DEFAULT_FORMATTER, DisplayFormatter
-from .number import ZERO, same_sign
+from .number import ZERO
 from .types import (
     Amount,
     AnyPosting,
     Cost,
     IncompleteAmount,
     Position,
+    Posting,
+    RawPosting,
 )
 
 
@@ -33,6 +35,29 @@ def get_cost(pos: Position | AnyPosting) -> Amount:
 
 
 def get_weight(pos: Position | AnyPosting) -> Amount:
+    tuple_new: Any = tuple.__new__
+    t = type(pos)
+    if t is Posting or t is RawPosting:
+        p: Any = pos
+        units = p[1]
+        if type(units) is not Amount:
+            raise TypeError(f'Expected Amount units, got {units!r}')
+        cost = p[2]
+        if type(cost) is Cost:
+            return tuple_new(Amount, (cost[0] * units[0], cost[1]))
+        price = p[3]
+        if type(price) is Amount:
+            return tuple_new(Amount, (price[0] * units[0], price[1]))
+        return units
+    if t is Position:
+        p = pos
+        units = p[0]
+        if type(units) is not Amount:
+            raise TypeError(f'Expected Amount units, got {units!r}')
+        cost = p[1]
+        if type(cost) is Cost:
+            return tuple_new(Amount, (cost[0] * units[0], cost[1]))
+        return units
     units = pos.units
     if not isinstance(units, Amount):
         raise TypeError(f'Expected Amount units, got {units!r}')
@@ -77,27 +102,36 @@ _InventoryDict = dict[tuple[str, Cost | None], Position]
 
 
 class Inventory:
-    __slots__ = ('_positions',)
+    __slots__ = ('_fifo_valid', '_last_date', '_positions', '_signs')
 
     def __init__(
         self,
         positions: Iterable[Position] | Inventory | None = None,
     ) -> None:
         self._positions: _InventoryDict = {}
-        if isinstance(positions, Inventory):
-            self._positions = positions.as_dict()
-        elif positions is not None:
-            for pos in positions:
-                self.add_position(pos)
+        self._signs: dict[str, list[int]] | None = None
+        self._fifo_valid: bool = True
+        self._last_date: datetime.date | None = None
+        if positions is not None:
+            if isinstance(positions, Inventory):
+                self._positions = positions.as_dict()
+                self._fifo_valid, self._last_date = positions.fifo_state()
+            else:
+                for pos in positions:
+                    self.add_position(pos)
 
     @classmethod
     def from_dict(cls, mapping: _InventoryDict) -> Inventory:
         inv = cls()
         inv._positions = mapping.copy()
+        inv._fifo_valid = False
         return inv
 
     def as_dict(self) -> _InventoryDict:
         return self._positions.copy()
+
+    def fifo_state(self) -> tuple[bool, datetime.date | None]:
+        return self._fifo_valid, self._last_date
 
     def __len__(self) -> int:
         return len(self._positions)
@@ -107,7 +141,7 @@ class Inventory:
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Inventory):
-            return self._positions == other.as_dict()
+            return self._positions == other._positions
         return NotImplemented
 
     __hash__ = None  # type: ignore[assignment]
@@ -163,15 +197,85 @@ class Inventory:
         return False
 
     def is_reduced_by(self, ramount: Amount) -> bool:
-        if ramount.number == ZERO:
+        zero = ZERO
+        rnum = ramount[0]
+        if rnum == zero:
             return False
-        for pos in self._positions.values():
-            units = pos.units
-            if ramount.currency == units.currency and not same_sign(
-                ramount.number, units.number,
-            ):
+        rcur = ramount[1]
+        rneg = rnum < zero
+        signs = self._signs
+        if signs is not None:
+            counts = signs.get(rcur)
+            if counts is None:
+                return False
+            return counts[0] > 0 if rneg else counts[1] > 0
+        positions = self._positions
+        if len(positions) > 4:
+            signs = {}
+            for pos in positions.values():
+                u = pos[0]
+                c = u[1]
+                cnt = signs.get(c)
+                if cnt is None:
+                    signs[c] = [1, 0] if u[0] >= zero else [0, 1]
+                elif u[0] >= zero:
+                    cnt[0] += 1
+                else:
+                    cnt[1] += 1
+            self._signs = signs
+            counts = signs.get(rcur)
+            if counts is None:
+                return False
+            return counts[0] > 0 if rneg else counts[1] > 0
+        for pos in positions.values():
+            units = pos[0]
+            if units[1] == rcur and (units[0] < zero) != rneg:
                 return True
         return False
+
+    def reduce_fifo(
+        self,
+        units_number: Decimal,
+        units_currency: str,
+        cost_number: Decimal | None,
+        spec_currency: str | None,
+        spec_date: datetime.date | None,
+        spec_label: str | None,
+    ) -> list[tuple[Amount, Cost]] | None:
+        if not self._fifo_valid:
+            return None
+        zero = ZERO
+        rneg = units_number < zero
+        remaining = -units_number if rneg else units_number
+        result: list[tuple[Amount, Cost]] = []
+        tuple_new: Any = tuple.__new__
+        amt_type = Amount
+        for pos in self._positions.values():
+            p_units = pos[0]
+            if units_currency and p_units[1] != units_currency:
+                continue
+            p_cost = pos[1]
+            if p_cost is None:
+                continue
+            if cost_number is not None and p_cost[0] != cost_number:
+                continue
+            if spec_currency is not None and p_cost[1] != spec_currency:
+                continue
+            if spec_date and p_cost[2] != spec_date:
+                continue
+            if spec_label and p_cost[3] != spec_label:
+                continue
+            p_num = p_units[0]
+            if (p_num < zero) == rneg:
+                continue
+            abs_pos = -p_num if p_num < zero else p_num
+            size = min(abs_pos, remaining)
+            red_num = -size if rneg else size
+            result.append((tuple_new(amt_type, (red_num, p_units[1])), p_cost))
+            remaining -= size
+            if remaining <= zero:
+                return result
+        return None
 
     def __neg__(self) -> Inventory:
         return Inventory.from_dict({key: -pos for key, pos in self._positions.items()})
@@ -267,41 +371,94 @@ class Inventory:
         units: Amount,
         cost: Cost | None = None,
     ) -> tuple[Position | None, MatchResult]:
-        key = (units.currency, cost)
-        pos = self._positions.get(key)
+        zero = ZERO
+        cur = units[1]
+        u_num = units[0]
+        key = (cur, cost)
+        positions = self._positions
+        pos = positions.get(key)
+        tuple_new: Any = tuple.__new__
         if pos is not None:
+            old_num = pos[0][0]
+            old_nonneg = old_num >= zero
             booking = (
-                MatchResult.REDUCED
-                if not same_sign(pos.units.number, units.number)
-                else MatchResult.AUGMENTED
+                MatchResult.AUGMENTED
+                if old_nonneg == (u_num >= zero)
+                else MatchResult.REDUCED
             )
-            number = pos.units.number + units.number
-            if number == ZERO:
-                del self._positions[key]
+            number = old_num + u_num
+            signs = self._signs
+            if number == zero:
+                del positions[key]
+                if signs is not None:
+                    counts = signs[cur]
+                    counts[0 if old_nonneg else 1] -= 1
             else:
-                self._positions[key] = Position(Amount(number, units.currency), cost)
-        elif units.number == ZERO:
+                positions[key] = tuple_new(
+                    Position, (tuple_new(Amount, (number, cur)), cost),
+                )
+                if signs is not None:
+                    new_nonneg = number >= zero
+                    if new_nonneg != old_nonneg:
+                        counts = signs[cur]
+                        if new_nonneg:
+                            counts[0] += 1
+                            counts[1] -= 1
+                        else:
+                            counts[0] -= 1
+                            counts[1] += 1
+        elif u_num == zero:
             booking = MatchResult.IGNORED
         else:
-            self._positions[key] = Position(units, cost)
+            positions[key] = tuple_new(Position, (units, cost))
             booking = MatchResult.CREATED
+            signs = self._signs
+            if signs is not None:
+                counts = signs.get(cur)
+                if counts is None:
+                    signs[cur] = [1, 0] if u_num >= zero else [0, 1]
+                else:
+                    counts[0 if u_num >= zero else 1] += 1
+            if cost is not None and self._fifo_valid:
+                cdate = cost[2]
+                eff_date = datetime.date.min if cdate is None else cdate
+                last = self._last_date
+                if last is None or eff_date >= last:
+                    self._last_date = eff_date
+                else:
+                    self._fifo_valid = False
         return pos, booking
 
     def add_position(
         self,
         position: Position | AnyPosting,
     ) -> tuple[Position | None, MatchResult]:
-        if not isinstance(position.units, Amount):
-            raise TypeError(f'Expected Amount units, got {position.units!r}')
-        if position.cost is not None and not isinstance(position.cost, Cost):
-            raise TypeError(f'Expected Cost or None, got {position.cost!r}')
-        return self.add_amount(position.units, position.cost)
+        t = type(position)
+        if t is Posting or t is RawPosting:
+            p: Any = position
+            units = p[1]
+            cost = p[2]
+        elif t is Position:
+            p = position
+            units = p[0]
+            cost = p[1]
+        else:
+            units = position.units
+            cost = position.cost
+        if type(units) is not Amount and not isinstance(units, Amount):
+            raise TypeError(f'Expected Amount units, got {units!r}')
+        if cost is not None and type(cost) is not Cost and not isinstance(cost, Cost):
+            raise TypeError(f'Expected Cost or None, got {cost!r}')
+        return self.add_amount(units, cost)
 
     def add_inventory(self, other: Inventory) -> Inventory:
         if self.is_empty():
-            self._positions.update(other.as_dict())
+            self._positions.update(other._positions)
+            self._signs = None
+            self._fifo_valid = other._fifo_valid
+            self._last_date = other._last_date
         else:
-            for pos in other.get_positions():
+            for pos in other._positions.values():
                 self.add_position(pos)
         return self
 

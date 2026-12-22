@@ -1,4 +1,3 @@
-import copy
 import re
 from collections.abc import Callable
 from decimal import Decimal
@@ -175,8 +174,15 @@ READ_ONLY_OPTIONS: frozenset[str] = frozenset({'filename', 'plugin'})
 
 
 def default_options() -> Options:
-    opts = copy.deepcopy(OPTIONS_DEFAULTS)
+    opts = OPTIONS_DEFAULTS.copy()
+    opts['include'] = []
     opts['dcontext'] = DisplayContext()
+    opts['commodities'] = set()
+    opts['plugin'] = []
+    opts['display_precision'] = {}
+    opts['inferred_tolerance_default'] = {}
+    opts['documents'] = []
+    opts['operating_currency'] = []
     return opts
 
 

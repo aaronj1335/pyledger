@@ -54,7 +54,7 @@ def _unescape_string(raw: str) -> str:
     return _ESCAPE_RE.sub(lambda m: _ESCAPE_MAP.get(m.group(1), m.group(1)), raw)
 
 
-_TOKEN_RE = re.compile(
+_LEXER_PATTERN = (
     r'[ \t]+'
     r'|;[^\n]*'
     r'|(?P<DATE>\d{4}[-/]\d{2}[-/]\d{2})(?![A-Za-z0-9_\-./:])'
@@ -86,10 +86,19 @@ _TOKEN_RE = re.compile(
     r'|(?P<RPAREN>\))'
     r'|(?P<PIPE>\|)'
     r'|(?P<FLAG>[!&#?%])'
-    r'|(?P<INVALID>\S+)',
+    r'|(?P<INVALID>\S+)'
 )
 
+_lexer_re: re.Pattern[str] | None = None
+
 _CURRENCY_WORD_RE = re.compile(r"^[A-Z][A-Z0-9'._\-]*[A-Z0-9]$")
+
+
+def _get_lexer_re() -> re.Pattern[str]:
+    global _lexer_re
+    if _lexer_re is None:
+        _lexer_re = re.compile(_LEXER_PATTERN)
+    return _lexer_re
 
 
 class Token(NamedTuple):
@@ -109,6 +118,7 @@ def lex_string(
     if errors is None:
         errors = []
 
+    token_match = _get_lexer_re().match
     date_cache: dict[str, datetime.date] = {}
     pos = 0
     length = len(text)
@@ -158,7 +168,7 @@ def lex_string(
             pos = ws_end
 
         while pos < content_end:
-            match = _TOKEN_RE.match(text, pos, content_end)
+            match = token_match(text, pos, content_end)
             if match is None:
                 bad_end = pos + 1
                 while bad_end < content_end and text[bad_end] not in {' ', '\t'}:
