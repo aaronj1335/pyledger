@@ -94,7 +94,7 @@ def _categorize_by_currency(
 
         refer = _Refer(index, units_currency, cost_currency, price_currency)
 
-        if units is None and price_currency is None:
+        if units is None and cost_currency is None and price_currency is None:
             auto_postings.append(refer)
         else:
             currency = _get_bucket_currency(refer)
@@ -533,10 +533,19 @@ def _book_reductions(
                 matches.append(pos)
 
             if not matches:
+                posting_repr = (
+                    f'Posting(account={posting.account!r}, '
+                    f'units={posting.units!r}, '
+                    f'cost={posting.cost!r}, '
+                    f'price={posting.price!r}, '
+                    f'flag={posting.flag!r}, '
+                    f'meta={posting.meta!r})'
+                )
                 errors.append(
                     ReductionError(
                         entry.meta,
-                        f'No position matches "{posting}" against balance {balance}',
+                        f'No position matches "{posting_repr}" '
+                        f'against balance {balance}',
                         entry,
                     ),
                 )
@@ -612,8 +621,7 @@ def _convert_costspec_to_cost(
                 BookingError(entry.meta, 'Transaction has incomplete elements', entry),
             )
             return None
-        cost_date = cost.date if cost.date is not None else entry.date
-        final_cost = Cost(unit_cost, cost.currency, cost_date, cost.label)
+        final_cost = Cost(unit_cost, cost.currency, cost.date, cost.label)
     else:
         final_cost = cost
     return Posting(
@@ -850,6 +858,8 @@ def _fast_plain_tolerances(
 def _posting_needs_balance_tracking(p: AnyPosting) -> bool:
     if p.cost is not None:
         return True
+    if p.units is None and p.price is not None:
+        return True
     if isinstance(p.units, IncompleteAmount) and p.units.currency is MISSING:
         return True
     return isinstance(p.price, IncompleteAmount) and p.price.currency is MISSING
@@ -899,8 +909,13 @@ def book(
     for entry in incomplete_entries:
         if isinstance(entry, Transaction):
             all_plain = True
+            first_cur = entry.postings[0].units.currency if entry.postings else None
             for p in entry.postings:
-                if p.cost is not None:
+                if (
+                    p.cost is not None
+                    or p.price is not None
+                    or p.units.currency != first_cur
+                ):
                     all_plain = False
                     break
             if all_plain:

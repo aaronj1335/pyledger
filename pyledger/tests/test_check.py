@@ -8,8 +8,12 @@ from pathlib import Path
 from ..check import run_check
 
 
-def _bean_check_bin() -> str:
-    return str(Path(sys.executable).parent / 'bean-check')
+def _pyledger_check_cmd() -> list[str]:
+    return [sys.executable, '-m', 'pyledger.check']
+
+
+def _beancount_check_cmd() -> list[str]:
+    return [sys.executable, '-m', 'beancount.scripts.check']
 
 
 def test_bean_check_success() -> None:
@@ -32,7 +36,7 @@ def test_bean_check_success() -> None:
         assert not stderr.getvalue()
 
         proc = subprocess.run(
-            [_bean_check_bin(), str(ledger)],
+            [*_pyledger_check_cmd(), str(ledger)],
             capture_output=True,
             text=True,
             check=False,
@@ -58,13 +62,13 @@ def test_bean_check_failure_matches_upstream() -> None:
 ''',
         )
         pl_proc = subprocess.run(
-            [_bean_check_bin(), str(ledger)],
+            [*_pyledger_check_cmd(), str(ledger)],
             capture_output=True,
             text=True,
             check=False,
         )
         bc_proc = subprocess.run(
-            [sys.executable, '-m', 'beancount.scripts.check', str(ledger)],
+            [*_beancount_check_cmd(), str(ledger)],
             capture_output=True,
             text=True,
             check=False,
@@ -86,13 +90,13 @@ def test_bean_check_json_matches_upstream() -> None:
 ''',
         )
         pl_proc = subprocess.run(
-            [_bean_check_bin(), '--json', str(ledger)],
+            [*_pyledger_check_cmd(), '--json', str(ledger)],
             capture_output=True,
             text=True,
             check=False,
         )
         bc_proc = subprocess.run(
-            [sys.executable, '-m', 'beancount.scripts.check', '--json', str(ledger)],
+            [*_beancount_check_cmd(), '--json', str(ledger)],
             capture_output=True,
             text=True,
             check=False,
@@ -125,7 +129,7 @@ def test_bean_check_auto_and_flags() -> None:
 
         proc = subprocess.run(
             [
-                _bean_check_bin(),
+                *_pyledger_check_cmd(),
                 '--auto',
                 '--no-cache',
                 '--cache-filename',
@@ -145,13 +149,13 @@ def test_bean_check_missing_file() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         missing = str(Path(tmpdir) / 'missing.beancount')
         pl_proc = subprocess.run(
-            [_bean_check_bin(), missing],
+            [*_pyledger_check_cmd(), missing],
             capture_output=True,
             text=True,
             check=False,
         )
         bc_proc = subprocess.run(
-            [sys.executable, '-m', 'beancount.scripts.check', missing],
+            [*_beancount_check_cmd(), missing],
             capture_output=True,
             text=True,
             check=False,

@@ -45,10 +45,8 @@ class ImmutableDictWithDefault(Mapping[str, Decimal]):
     def __len__(self) -> int:
         return len(self._data)
 
-    def get(self, key: str, default: Any = None) -> Any:
-        if key in self._data:
-            return self._data[key]
-        return self.default if default is None else default
+    def get(self, key: str, _default: Any = None) -> Decimal:
+        return self._data.get(key, self.default)
 
     def __repr__(self) -> str:
         return repr(self._data)

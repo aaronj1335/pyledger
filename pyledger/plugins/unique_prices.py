@@ -12,7 +12,7 @@ __plugins__ = ('validate_unique_prices',)
 class UniquePricesError(NamedTuple):
     source: Meta
     message: str
-    entry: Price
+    entry: list[Price]
 
 
 def validate_unique_prices(
@@ -40,7 +40,7 @@ def validate_unique_prices(
                     UniquePricesError(
                         error_entry.meta,
                         'Disagreeing price entries',
-                        error_entry,
+                        price_entries,
                     ),
                 )
 

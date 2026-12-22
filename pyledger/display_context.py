@@ -247,8 +247,8 @@ class DisplayContext:
             for currency, ctx in self.ccontexts.items():
                 num_frac = ctx.get_fractional(precision)
                 if num_frac is None:
-                    fmt = f'{{:{comma_str}}}'
-                    fmt_name = f'{{number:{comma_str}}}'
+                    fmt = f'{{:{comma_str}f}}'
+                    fmt_name = f'{{number:{comma_str}f}}'
                 else:
                     fmt = f'{{:{comma_str}.{num_frac}f}}'
                     fmt_name = f'{{number:{comma_str}.{num_frac}f}}'

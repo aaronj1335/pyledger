@@ -143,9 +143,7 @@ class IncompleteAmount(NamedTuple):
             number_fmt = ''
         else:
             number_fmt = str(self.number)
-        currency_out = '' if self.currency is MISSING or self.currency is None else str(
-            self.currency,
-        )
+        currency_out = '' if self.currency is None else str(self.currency)
         return f'{number_fmt} {currency_out}'
 
     def __str__(self) -> str:
@@ -158,7 +156,7 @@ class IncompleteAmount(NamedTuple):
 class Cost(NamedTuple):
     number: Decimal
     currency: str
-    date: datetime.date
+    date: datetime.date | None
     label: str | None = None
 
 
@@ -527,7 +525,7 @@ class LedgerError(Protocol):
     @property
     def message(self) -> str: ...
     @property
-    def entry(self) -> RawDirective | None: ...
+    def entry(self) -> RawDirective | Sequence[RawDirective] | None: ...
 
 
 class LexerError(NamedTuple):

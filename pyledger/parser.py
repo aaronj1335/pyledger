@@ -1,5 +1,6 @@
 import collections
 import datetime
+import os
 import re
 import textwrap
 from decimal import Decimal
@@ -69,21 +70,21 @@ _IGNORED_COL0 = frozenset('*:#;!&%?')
 
 _FAST_PRICE_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2})[ \t]+price[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9]?)[ \t]+"
+    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]+"
     r'(-?\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9]?)[ \t]*(?:;.*)?$",
+    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]*(?:;.*)?$",
 )
 _FAST_OPEN_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2})[ \t]+open[ \t]+'
     r'([A-Z][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)+)'
-    r"(?:[ \t]+([A-Z][A-Z0-9'._\-]*[A-Z0-9]?(?:,[A-Z][A-Z0-9'._\-]*[A-Z0-9]?)*))?"
+    r"(?:[ \t]+([A-Z][A-Z0-9'._\-]*[A-Z0-9](?:,[A-Z][A-Z0-9'._\-]*[A-Z0-9])*))?"
     r'[ \t]*(?:;.*)?$',
 )
 _FAST_BALANCE_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2})[ \t]+balance[ \t]+'
     r'([A-Z][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)+)[ \t]+'
     r'(-?\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9]?)[ \t]*(?:;.*)?$",
+    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]*(?:;.*)?$",
 )
 _FAST_TXN_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2})[ \t]+(\*|!)[ \t]+'
@@ -92,17 +93,17 @@ _FAST_TXN_RE = re.compile(
 _FAST_POSTING_RE = re.compile(
     r'^[ \t]+([A-Z][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)+)[ \t]+'
     r'(-?\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9]?)[ \t]*(?:;.*)?$",
+    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]*(?:;.*)?$",
 )
 _FAST_COST_POSTING_RE = re.compile(
     r'^[ \t]+([A-Z][A-Za-z0-9\-]*(?::[A-Z0-9][A-Za-z0-9\-]*)+)[ \t]+'
     r'(-?\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9]?)[ \t]+"
+    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])[ \t]+"
     r'\{[ \t]*(\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9]?)"
+    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9])"
     r'(?:[ \t]*,[ \t]*(\d{4}-\d{2}-\d{2}))?[ \t]*\}'
     r'(?:[ \t]+@[ \t]+(\d+(?:\.\d+)?)[ \t]+'
-    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9]?))?[ \t]*(?:;.*)?$",
+    r"([A-Z][A-Z0-9'._\-]*[A-Z0-9]))?[ \t]*(?:;.*)?$",
 )
 _FAST_META_RE = re.compile(
     r'^[ \t]+([a-z][a-zA-Z0-9\-_]+):'
@@ -115,6 +116,10 @@ class _ParseSyntaxError(Exception):
         super().__init__(message)
         self.lineno = lineno
         self.message = message
+
+
+class _LexerRecoveryError(Exception):
+    pass
 
 
 class _Builder:
@@ -587,6 +592,11 @@ _TXN_FLAG_KINDS = frozenset({'ASTERISK', 'FLAG', 'CAPITAL', 'TXN', 'HASH'})
 _POSTING_FLAG_KINDS = frozenset({'ASTERISK', 'FLAG', 'CAPITAL', 'HASH'})
 
 
+_STMT_START_KINDS = frozenset({
+    'DATE', 'OPTION', 'PLUGIN', 'INCLUDE', 'PUSHTAG', 'POPTAG', 'PUSHMETA', 'POPMETA',
+})
+
+
 class _TokenParser:
     def __init__(self, tokens: list[Token], builder: _Builder) -> None:
         self.tokens = tokens
@@ -613,6 +623,9 @@ class _TokenParser:
         tok = self.peek()
         if tok is None:
             raise _ParseSyntaxError(1, 'syntax error, unexpected $end')
+        if tok.kind == 'error':
+            self.skip_to_eol()
+            raise _LexerRecoveryError
         if tok.kind != kind:
             raise _ParseSyntaxError(tok.lineno, f'syntax error, unexpected {tok.kind}')
         return self.advance()
@@ -626,8 +639,15 @@ class _TokenParser:
             return
         if tok.kind == 'error':
             self.skip_to_eol()
-            return
+            raise _LexerRecoveryError
         raise _ParseSyntaxError(tok.lineno, f'syntax error, unexpected {tok.kind}')
+
+    def _skip_indented_lines(self) -> None:
+        while True:
+            nxt = self.peek()
+            if nxt is None or nxt.kind != 'INDENT':
+                break
+            self.skip_to_eol()
 
     def parse_all(self) -> None:
         while self.pos < self.length:
@@ -639,9 +659,25 @@ class _TokenParser:
                 continue
             if tok.kind == 'error':
                 self.skip_to_eol()
+                self._skip_indented_lines()
+                continue
+            if tok.kind == 'INDENT':
+                self.builder.errors.append(
+                    ParserSyntaxError(
+                        new_metadata(self.builder.filename, tok.lineno),
+                        'syntax error, unexpected INDENT',
+                    ),
+                )
+                nxt = self.peek(1)
+                if nxt is not None and nxt.kind in _STMT_START_KINDS:
+                    self.advance()
+                else:
+                    self.skip_to_eol()
                 continue
             try:
                 self._parse_statement()
+            except _LexerRecoveryError:
+                self._skip_indented_lines()
             except _ParseSyntaxError as err:
                 self.builder.errors.append(
                     ParserSyntaxError(
@@ -649,7 +685,11 @@ class _TokenParser:
                         err.message,
                     ),
                 )
+                nxt = self.peek()
+                if nxt is not None and nxt.kind in _STMT_START_KINDS:
+                    continue
                 self.skip_to_eol()
+                self._skip_indented_lines()
 
     def _parse_statement(self) -> None:
         tok = self.peek()
@@ -775,9 +815,19 @@ class _TokenParser:
                 continue
             self.advance()
             if nxt is not None:
-                raise _ParseSyntaxError(
-                    nxt.lineno, f'syntax error, unexpected {nxt.kind}',
-                )
+                if nxt.kind in _STMT_START_KINDS:
+                    raise _ParseSyntaxError(
+                        nxt.lineno, f'syntax error, unexpected {nxt.kind}',
+                    )
+                if nxt.kind != 'error':
+                    self.builder.errors.append(
+                        ParserSyntaxError(
+                            new_metadata(self.builder.filename, nxt.lineno),
+                            f'syntax error, unexpected {nxt.kind}',
+                        ),
+                    )
+                self.skip_to_eol()
+                continue
             break
         return meta
 
@@ -792,6 +842,9 @@ class _TokenParser:
         if tok is None or tok.kind == 'EOL':
             return None
         kind = tok.kind
+        if kind == 'error':
+            self.skip_to_eol()
+            raise _LexerRecoveryError
         if kind == 'STRING':
             return self.advance().value
         if kind == 'ACCOUNT':
@@ -858,6 +911,9 @@ class _TokenParser:
         tok = self.peek()
         if tok is None:
             raise _ParseSyntaxError(1, 'syntax error, unexpected $end')
+        if tok.kind == 'error':
+            self.skip_to_eol()
+            raise _LexerRecoveryError
         if tok.kind == 'MINUS':
             self.advance()
             val, raw = self._parse_unary()
@@ -881,6 +937,9 @@ class _TokenParser:
         tok = self.peek()
         if tok is None:
             raise _ParseSyntaxError(1, 'syntax error, unexpected $end')
+        if tok.kind == 'error':
+            self.skip_to_eol()
+            raise _LexerRecoveryError
         if tok.kind in _CURRENCY_KINDS:
             return self.advance().value
         raise _ParseSyntaxError(tok.lineno, f'syntax error, unexpected {tok.kind}')
@@ -1030,9 +1089,13 @@ class _TokenParser:
         self.expect_eol()
         meta = self._parse_kv_block(lineno)
         doc_path: str = doc_tok.value
-        if not Path(doc_path).is_absolute():
+        doc_p = Path(doc_path)
+        if not doc_p.is_absolute():
             base = Path(self.builder.filename).parent
-            doc_path = str((base / doc_path).resolve())
+            full = base / doc_p
+            if not full.is_absolute():
+                full = Path.cwd() / full
+            doc_path = os.path.normpath(str(full))
         tags, links = self.builder.finalize_tags_links(tl.tags, tl.links)
         return Document(meta, entry_date, acct, doc_path, tags, links)
 
@@ -1100,6 +1163,7 @@ class _TokenParser:
         self.expect_eol()
 
         items: list[AnyPosting | KeyValue | TagsLinks] = []
+        had_error = False
         while True:
             tok = self.peek()
             if tok is None or tok.kind != 'INDENT':
@@ -1113,7 +1177,10 @@ class _TokenParser:
                 item = self._parse_txn_indented_item()
                 if item is not None:
                     items.append(item)
+            except _LexerRecoveryError:
+                had_error = True
             except _ParseSyntaxError as err:
+                had_error = True
                 self.builder.errors.append(
                     ParserSyntaxError(
                         new_metadata(self.builder.filename, err.lineno),
@@ -1122,6 +1189,8 @@ class _TokenParser:
                 )
                 self.skip_to_eol()
 
+        if had_error:
+            return None
         return self.builder.build_transaction(
             lineno, entry_date, flag, txn_strings, tl, items,
         )
@@ -1134,7 +1203,7 @@ class _TokenParser:
             return None
         if tok.kind == 'error':
             self.skip_to_eol()
-            return None
+            raise _LexerRecoveryError
         if tok.kind == 'KEY':
             kv = self._parse_key_value()
             self.expect_eol()
@@ -1184,6 +1253,9 @@ class _TokenParser:
             self.advance()
             price = self._parse_price_annotation()
 
+        if units is None and (cost is not None or price is not None):
+            units = IncompleteAmount(MISSING, MISSING)
+
         self.expect_eol()
         return self.builder.build_posting(
             lineno, acct, units, cost, price, is_total_price, flag,
@@ -1216,6 +1288,8 @@ class _TokenParser:
 
         nxt = self.peek()
         if nxt is not None and nxt.kind != close_kind:
+            if nxt.kind == 'COMMA':
+                self.advance()
             while True:
                 comps.append(self._parse_cost_comp())
                 sep = self.peek()
@@ -1312,6 +1386,7 @@ def parse_string(
     fname = filename if filename is not None else '<string>'
     builder = _Builder(fname)
     lines = string.splitlines()
+    ends_with_nl = string.endswith(('\n', '\r'))
     total = len(lines)
     idx = 0
 
@@ -1420,7 +1495,8 @@ def parse_string(
                 in_multiline = _advance_quote_state(lines[idx], True)
                 idx += 1
 
-        chunk = '\n'.join(lines[block_start:idx]) + '\n'
+        suffix = '\n' if idx < total or ends_with_nl else ''
+        chunk = '\n'.join(lines[block_start:idx]) + suffix
         long_max = builder.options['long_string_maxlines']
         max_lines = long_max if isinstance(long_max, int) else 64
         tokens = list(

@@ -63,7 +63,7 @@ _TOKEN_RE = re.compile(
     r'|(?P<TAG>#[A-Za-z0-9\-_/.]+)'
     r'|(?P<LINK>\^[A-Za-z0-9\-_/.]+)'
     r'|(?P<CURRENCY_SLASH>/[A-Z0-9\'._\-]*[A-Z](?:[A-Z0-9\'._\-]*[A-Z0-9])?)(?![A-Za-z0-9\'._\-])'
-    r'|(?P<WORD>[A-Za-z][A-Za-z0-9\'._\-]*)(?![:\x80-\U0010ffff])'
+    r'|(?P<WORD>[A-Za-z][A-Za-z0-9\'._\-]*)(?![A-Za-z0-9\'._\-:\x80-\U0010ffff])'
     r'|(?P<BAD_NUMBER>\d+(?:,\d{3})*\.\d*\.\S*)'
     r'|(?P<NUMBER>\d+(?:,\d+)*(?:\.\d*)?)(?![A-Za-z0-9_])'
     r'|(?P<STRING>"(?:\\.|[^"\\])*")'
@@ -191,7 +191,23 @@ def lex_string(
                 elif tok_text == 'NULL':
                     yield Token('NONE', lineno, tok_text, None)
                 elif len(tok_text) == 1 and 'A' <= tok_text <= 'Z':
-                    yield Token('CAPITAL', lineno, tok_text, tok_text)
+                    if pos < length and text[pos] in {' ', '\t', '\r', '\n'}:
+                        yield Token('CAPITAL', lineno, tok_text, tok_text)
+                    else:
+                        bad_end = pos
+                        while bad_end < content_end and text[bad_end] not in {
+                            ' ', '\t',
+                        }:
+                            bad_end += 1
+                        bad_text = text[match.start():bad_end]
+                        errors.append(
+                            LexerError(
+                                new_metadata(filename, lineno),
+                                f'Invalid token: {bad_text!r}',
+                            ),
+                        )
+                        yield Token('error', lineno, bad_text, None)
+                        pos = bad_end
                 elif _CURRENCY_WORD_RE.match(tok_text) is not None:
                     yield Token('CURRENCY', lineno, tok_text, tok_text)
                 else:

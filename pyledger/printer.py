@@ -257,9 +257,11 @@ class EntryPrinter:
         flag_account = flag + posting.account
 
         weight_str = ''
-        if isinstance(posting.units, Amount):
+        if posting.units is not None:
             position_str = position_to_string(posting, self.dformat)
-            if posting.cost is None or isinstance(posting.cost, Cost):
+            if isinstance(posting.units, Amount) and (
+                posting.cost is None or isinstance(posting.cost, Cost)
+            ):
                 weight_str = str(get_weight(posting))
         else:
             position_str = ''

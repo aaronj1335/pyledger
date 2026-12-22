@@ -1,131 +1,20 @@
-import textwrap
+import tempfile
 import time
-from decimal import Decimal
-from typing import Any
-
-from beancount import loader as bc_loader
+from pathlib import Path
 
 from .. import loader as pl_loader
-from ..types import (
-    Balance,
-    Close,
-    Commodity,
-    Custom,
-    Document,
-    Event,
-    Note,
-    Open,
-    Pad,
-    Price,
-    Query,
-    Transaction,
+from ._conformance import (
+    assert_bean_check_cli_matches_upstream,
+    assert_bean_check_conformance,
+    normalize_entry,
 )
 
-
-def _normalize_amount(amt: Any) -> tuple[Decimal | None, str | None] | None:
-    if amt is None:
-        return None
-    return (amt.number, amt.currency)
-
-
-def _normalize_cost(cost: Any) -> tuple[Any, ...] | None:
-    if cost is None:
-        return None
-    return (cost.number, cost.currency, cost.date, cost.label)
-
-
-def _normalize_entry(entry: Any) -> tuple[Any, ...]:
-    cls_name = type(entry).__name__
-    if isinstance(entry, Transaction) or cls_name == 'Transaction':
-        postings = tuple(
-            (
-                p.account,
-                _normalize_amount(p.units),
-                _normalize_cost(p.cost),
-                _normalize_amount(p.price),
-                p.flag,
-            )
-            for p in entry.postings
-        )
-        return (
-            'Transaction',
-            entry.date,
-            entry.flag,
-            entry.payee,
-            entry.narration,
-            frozenset(entry.tags),
-            frozenset(entry.links),
-            postings,
-        )
-    if isinstance(entry, Open) or cls_name == 'Open':
-        return (
-            'Open',
-            entry.date,
-            entry.account,
-            tuple(entry.currencies) if entry.currencies else None,
-            entry.booking.name if entry.booking else None,
-        )
-    if isinstance(entry, Close) or cls_name == 'Close':
-        return ('Close', entry.date, entry.account)
-    if isinstance(entry, Balance) or cls_name == 'Balance':
-        return (
-            'Balance',
-            entry.date,
-            entry.account,
-            _normalize_amount(entry.amount),
-            entry.tolerance,
-            _normalize_amount(entry.diff_amount),
-        )
-    if isinstance(entry, Pad) or cls_name == 'Pad':
-        return ('Pad', entry.date, entry.account, entry.source_account)
-    if isinstance(entry, Commodity) or cls_name == 'Commodity':
-        return ('Commodity', entry.date, entry.currency)
-    if isinstance(entry, Price) or cls_name == 'Price':
-        return ('Price', entry.date, entry.currency, _normalize_amount(entry.amount))
-    if isinstance(entry, Note) or cls_name == 'Note':
-        return (
-            'Note',
-            entry.date,
-            entry.account,
-            entry.comment,
-            frozenset(entry.tags or ()),
-            frozenset(entry.links or ()),
-        )
-    if isinstance(entry, Event) or cls_name == 'Event':
-        return ('Event', entry.date, entry.type, entry.description)
-    if isinstance(entry, Query) or cls_name == 'Query':
-        return ('Query', entry.date, entry.name, entry.query_string)
-    if isinstance(entry, Document) or cls_name == 'Document':
-        return ('Document', entry.date, entry.account, entry.filename)
-    if isinstance(entry, Custom) or cls_name == 'Custom':
-        return (
-            'Custom',
-            entry.date,
-            entry.type,
-            tuple(
-                _normalize_amount(v.value)
-                if type(v.value).__name__ == 'Amount'
-                else v.value
-                for v in entry.values
-            ),
-        )
-    return (cls_name, entry.date)
-
-
-def _assert_matches_beancount(ledger_text: str) -> None:
-    src = textwrap.dedent(ledger_text)
-    pl_entries, pl_errors, _ = pl_loader.load_string(src)
-    bc_entries, bc_errors, _ = bc_loader.load_string(src)
-    assert [_normalize_entry(e) for e in pl_entries] == [
-        _normalize_entry(e) for e in bc_entries
-    ]
-    assert [(type(e).__name__, e.message) for e in pl_errors] == [
-        (type(e).__name__, e.message) for e in bc_errors
-    ]
+_normalize_entry = normalize_entry
 
 
 def test_conformance_valid_complex_ledger() -> None:
-    _assert_matches_beancount('''\
+    assert_bean_check_conformance(
+        '''\
         option "operating_currency" "USD"
         option "inferred_tolerance_default" "USD:0.005"
         plugin "beancount.plugins.implicit_prices"
@@ -164,7 +53,9 @@ def test_conformance_valid_complex_ledger() -> None:
         2024-02-04 event "location" "Austin, TX"
         2024-02-05 query "cash" "SELECT account, sum(position)"
         2024-02-06 custom "goal" Assets:Cash 5000.00 USD TRUE
-    ''')
+        ''',
+        expect_valid=True,
+    )
 
 
 def test_conformance_error_messages_match_beancount() -> None:
@@ -235,11 +126,12 @@ def test_conformance_error_messages_match_beancount() -> None:
         ''',
     ]
     for ledger_text in error_ledgers:
-        _assert_matches_beancount(ledger_text)
+        assert_bean_check_conformance(ledger_text, expect_valid=False)
 
 
 def test_conformance_tolerances_conversions_and_custom_roots() -> None:
-    _assert_matches_beancount('''\
+    assert_bean_check_conformance(
+        '''\
         option "name_assets" "Actifs"
         option "name_equity" "Capitaux"
         option "name_expenses" "Depenses"
@@ -271,7 +163,54 @@ def test_conformance_tolerances_conversions_and_custom_roots() -> None:
           Actifs:Bourse           -5 HOOL {} @ 140.00 EUR
           Actifs:Banque:Épargne  700.00 EUR
           Depenses:Frais
-    ''')
+        ''',
+        expect_valid=True,
+    )
+
+
+def test_conformance_cli_end_to_end_modes() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        base = Path(tmpdir)
+        valid = base / 'valid.beancount'
+        valid.write_text(
+            '2024-01-01 open Assets:Cash USD\n'
+            '2024-01-01 open Expenses:Food USD\n'
+            '2024-01-02 * "Lunch"\n'
+            '  Expenses:Food  12.50 USD\n'
+            '  Assets:Cash\n',
+        )
+        assert_bean_check_cli_matches_upstream(valid, expect_valid=True)
+        assert_bean_check_cli_matches_upstream(
+            valid, extra_args=('--json',), expect_valid=True,
+        )
+
+        needs_auto = base / 'auto.beancount'
+        needs_auto.write_text(
+            '2024-01-02 * "Lunch"\n'
+            '  Expenses:Food  12.50 USD\n'
+            '  Assets:Cash\n',
+        )
+        assert_bean_check_cli_matches_upstream(
+            needs_auto, extra_args=('--auto',), expect_valid=True,
+        )
+
+        invalid = base / 'invalid.beancount'
+        invalid.write_text(
+            '2024-01-01 open Assets:Cash USD\n'
+            '2024-01-01 open Expenses:Food USD\n'
+            '2024-01-02 * "Bad"\n'
+            '  Expenses:Food  12.50 USD\n'
+            '  Assets:Cash   -10.00 USD\n'
+            '2024-01-03 balance Assets:Cash  5.00 USD\n',
+        )
+        assert_bean_check_cli_matches_upstream(invalid, expect_valid=False)
+        assert_bean_check_cli_matches_upstream(
+            invalid, extra_args=('--json',), expect_valid=False,
+        )
+
+        assert_bean_check_cli_matches_upstream(
+            base / 'does_not_exist.beancount', expect_valid=False,
+        )
 
 
 def test_performance_load_2000_transactions() -> None:

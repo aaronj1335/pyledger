@@ -101,10 +101,10 @@ def _glob_paths(base_dir: Path, pattern: str) -> list[str]:
             split_idx = idx
             break
     if split_idx == len(parts):
-        return [str(full)] if full.exists() else []
+        return [os.path.normpath(str(full))] if full.exists() else []
     root = Path(*parts[:split_idx]) if split_idx > 0 else Path()
     rel_pattern = str(Path(*parts[split_idx:]))
-    return sorted(str(p) for p in root.glob(rel_pattern))
+    return sorted(os.path.normpath(str(p)) for p in root.glob(rel_pattern))
 
 
 def compute_input_hash(filenames: Sequence[str]) -> str:
@@ -165,7 +165,7 @@ def _parse_recursive(
         is_top_level = options_map is None
 
         if is_file:
-            filename = str(Path(source).resolve())
+            filename = os.path.normpath(source)
             if filename in filenames_seen:
                 parse_errors.append(
                     LoadError(
@@ -174,7 +174,8 @@ def _parse_recursive(
                     ),
                 )
                 continue
-            if not Path(filename).exists():
+            file_path = Path(filename)
+            if not file_path.exists():
                 parse_errors.append(
                     LoadError(
                         new_metadata('<load>', 0),
@@ -186,7 +187,7 @@ def _parse_recursive(
             src_entries, src_errors, src_options_map = parser.parse_file(
                 filename, encoding=encoding,
             )
-            cwd = Path(filename).parent
+            cwd = file_path.parent
         else:
             cwd = Path.cwd()
             src_entries, src_errors, src_options_map = parser.parse_string(source)
@@ -203,8 +204,9 @@ def _parse_recursive(
             matched = _glob_paths(cwd, include_filename)
             if matched:
                 for match_path in matched:
-                    resolved = str(Path(match_path).resolve())
-                    source_stack.append((resolved, True))
+                    mp = Path(match_path)
+                    full = mp if mp.is_absolute() else cwd / mp
+                    source_stack.append((os.path.normpath(str(full)), True))
             else:
                 parse_errors.append(
                     LoadError(
@@ -361,9 +363,9 @@ def load_file(
     file_path = Path(expanded)
     if not file_path.is_absolute():
         file_path = Path.cwd() / file_path
-    resolved = str(file_path.resolve())
+    normalized = os.path.normpath(str(file_path))
     entries, errors, options_map = _load(
-        [(resolved, True)],
+        [(normalized, True)],
         log_timings,
         extra_validations,
         encoding,
