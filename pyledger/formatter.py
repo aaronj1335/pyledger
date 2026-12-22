@@ -105,6 +105,7 @@ def align_beancount(
 
     old_stripped = _WHITESPACE_RUN_RE.sub(' ', contents.rstrip())
     new_stripped = _WHITESPACE_RUN_RE.sub(' ', formatted_contents.rstrip())
-    assert old_stripped == new_stripped, (old_stripped, new_stripped)
+    if old_stripped != new_stripped:
+        raise AssertionError((old_stripped, new_stripped))
 
     return formatted_contents

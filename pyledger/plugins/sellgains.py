@@ -53,7 +53,8 @@ def validate_sell_gains(
         total_proceeds = Inventory()
         for posting in entry.postings:
             if posting.cost is not None:
-                assert posting.price is not None
+                if posting.price is None:
+                    raise ValueError('Expected price on costed posting')
                 total_price.add_amount(
                     amount_mul(posting.price, -posting.units.number),
                 )

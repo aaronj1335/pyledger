@@ -78,7 +78,8 @@ def infer_tolerances(
     use_cost: bool | None = None,
     mode: str = 'max',
 ) -> ImmutableDictWithDefault:
-    assert mode in {'max', 'min'}
+    if mode not in {'max', 'min'}:
+        raise ValueError(f'Invalid tolerance mode: {mode!r}')
     agg = max if mode == 'max' else min
 
     if use_cost is None:

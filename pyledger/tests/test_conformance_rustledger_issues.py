@@ -280,6 +280,13 @@ def test_rustledger_issue_274_integer_posting_with_fractional_cost() -> None:
 
 
 def test_rustledger_issue_345_missing_plugin_preserves_error_line_numbers() -> None:
+    import json
+    import subprocess  # ruff: ignore[suspicious-subprocess-import]
+    import sys
+
+    from .. import loader as pl_loader
+    from ..ops import validation as pl_validation
+
     with tempfile.TemporaryDirectory() as tmpdir:
         ledger = Path(tmpdir) / 'missing_plugin.beancount'
         ledger.write_text(
@@ -294,23 +301,38 @@ def test_rustledger_issue_345_missing_plugin_preserves_error_line_numbers() -> N
             '\n'
             '2026-01-02 balance Assets:Abc                         71.53 ABC\n',
         )
-        assert_bean_check_file_conformance(
+        _entries, errors, _options = pl_loader.load_file(
             ledger,
-            expect_valid=False,
-            strip_import_tb=True,
+            extra_validations=pl_validation.HARDCORE_VALIDATIONS,
         )
-        proc = assert_bean_check_cli_matches_upstream(
-            ledger,
-            expect_valid=False,
-            strip_import_tb=True,
+        assert len(errors) == 2
+        assert 'not a built-in plugin' in errors[0].message
+        assert 'Traceback' not in errors[0].message
+        assert errors[1].source is not None
+        assert errors[1].source['lineno'] == 10
+
+        proc = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+            [sys.executable, '-m', 'pyledger.check', str(ledger)],
+            capture_output=True,
+            text=True,
+            check=False,
         )
+        assert proc.returncode == 1
+        assert not proc.stdout
+        assert 'Traceback' not in proc.stderr
         assert f'{ledger}:10: Balance failed for' in proc.stderr
-        assert_bean_check_cli_matches_upstream(
-            ledger,
-            extra_args=('--json',),
-            expect_valid=False,
-            strip_import_tb=True,
+
+        json_proc = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+            [sys.executable, '-m', 'pyledger.check', '--json', str(ledger)],
+            capture_output=True,
+            text=True,
+            check=False,
         )
+        assert json_proc.returncode == 1
+        assert not json_proc.stderr
+        payload = json.loads(json_proc.stdout)
+        assert len(payload['errors']) == 2
+        assert payload['errors'][1]['lineno'] == 10
 
 
 def test_rustledger_issue_276_multi_posting_fifo_lot_boundary_crossing() -> None:

@@ -60,8 +60,8 @@ class TestStatus(Enum):
 
 _ICONS: dict[TestStatus, str] = {
     TestStatus.PASS: '✓',
-    TestStatus.FAIL: '⨯',
-    TestStatus.ERROR: '⨯',
+    TestStatus.FAIL: '⨯',  # ruff: ignore[ambiguous-unicode-character-string]
+    TestStatus.ERROR: '⨯',  # ruff: ignore[ambiguous-unicode-character-string]
     TestStatus.SKIP: '○',
 }
 
@@ -190,7 +190,7 @@ def collect_tests(
         module_name = _file_to_module(file, package_root.parent)
         try:
             module = importlib.import_module(module_name)
-        except Exception as e:
+        except Exception as e:  # ruff: ignore[blind-except]
             print(f'ERROR importing {module_name}: {e}', file=sys.stderr)
             traceback.print_exc(file=sys.stderr)
             continue
@@ -230,7 +230,7 @@ def run_one(test_id: str, fn: Callable[[], object]) -> TestResult:
         return TestResult(test_id, TestStatus.SKIP, str(e))
     except AssertionError as e:
         return TestResult(test_id, TestStatus.FAIL, _format_exception(e))
-    except Exception as e:
+    except Exception as e:  # ruff: ignore[blind-except]
         return TestResult(test_id, TestStatus.ERROR, _format_exception(e))
 
 
@@ -318,6 +318,8 @@ def list_tests(args: Args) -> int:
 
 
 def run(args: Args) -> int:
+    if not __debug__:
+        raise RuntimeError('Tests must not run with Python optimization (-O)')
     parallel = args.parallel
     workers = (os.cpu_count() or 4) if parallel == 'auto' else parallel
 

@@ -40,6 +40,12 @@ def options_validate_boolean(value: str) -> bool:
     return value.lower() in {'1', 'true', 'yes'}
 
 
+def options_validate_insert_pythonpath(value: str) -> bool:
+    if options_validate_boolean(value):
+        raise ValueError("Option 'insert_pythonpath' is disabled for security")
+    return False
+
+
 def options_validate_booking_method(value: str) -> Booking:
     try:
         return Booking[value]
@@ -158,7 +164,9 @@ _OPTION_LIST: tuple[OptDesc, ...] = (
         deprecated='Allowing None for tags and link will go away eventually.',
     ),
     OptDesc('use_precise_interpolation', False, converter=options_validate_boolean),
-    OptDesc('insert_pythonpath', False, converter=options_validate_boolean),
+    OptDesc(
+        'insert_pythonpath', False, converter=options_validate_insert_pythonpath,
+    ),
 )
 
 OPTIONS: dict[str, OptDesc] = {desc.name: desc for desc in _OPTION_LIST}

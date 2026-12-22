@@ -39,7 +39,7 @@ While developing, use these fast **in order** checks frequently to catch issues 
 
 ### 2. Final Verification (Required)
 
-Before submitting or considering the changes fully done, you **MUST** run the comprehensive validation command:
+Before submitting or considering the changes fully done, you **MUST** run the comprehensive validation command (which runs `audit`, `lint`, `typecheck`, and `test`):
 
 ```sh
 uv run main.py validate

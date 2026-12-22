@@ -326,7 +326,8 @@ class Ledger:
         base_currency: str | None = None,
         extra_validations: Sequence[ValidationFn] | None = None,
     ) -> None:
-        assert (path is not None) ^ (contents is not None)
+        if (path is not None) == (contents is not None):
+            raise ValueError('Exactly one of path or contents must be provided')
         self.path = Path(path) if path is not None else Path('<string>')
         self._is_strict = strict
         self._contents = contents
@@ -418,9 +419,8 @@ class Ledger:
     def closest_price_for_date(
         self, currency: str, target_date: datetime.date,
     ) -> Price:
-        assert currency in self.price_map, (
-            f'Expected {currency} to be in {self.price_map.keys()}'
-        )
+        if currency not in self.price_map:
+            raise KeyError(f'Expected {currency} to be in {self.price_map.keys()}')
         prices = self.prices_for_currency(currency)
         i = bisect_right(prices, target_date, key=lambda p: p.date)
         if i >= len(prices) or (

@@ -3,10 +3,8 @@ import copy
 import hashlib
 import importlib
 import io
-import itertools
 import os
 import struct
-import sys
 import textwrap
 import time
 from collections.abc import Callable, Generator, Sequence
@@ -36,6 +34,27 @@ _BUILTIN_PLUGIN_MODULES: dict[str, Any] = {
     'beancount.ops.balance': balance_ops,
     'pyledger.ops.balance': balance_ops,
 }
+
+_BUILTIN_PLUGIN_NAMES: frozenset[str] = frozenset({
+    'auto',
+    'auto_accounts',
+    'check_average_cost',
+    'check_closing',
+    'check_commodity',
+    'check_drained',
+    'close_tree',
+    'coherent_cost',
+    'commodity_attr',
+    'currency_accounts',
+    'implicit_prices',
+    'leafonly',
+    'noduplicates',
+    'nounused',
+    'onecommodity',
+    'pedantic',
+    'sellgains',
+    'unique_prices',
+})
 
 _PRESERVES_SORT_ORDER_PLUGINS: frozenset[str] = frozenset({
     'beancount.ops.balance',
@@ -139,12 +158,7 @@ def aggregate_options_map(
         currencies.extend(omap['operating_currency'])
         result['dcontext'].update_from(omap['dcontext'])
     result['operating_currency'] = _uniquify(currencies)
-
-    pythonpath: set[str] = set()
-    for omap in itertools.chain((result,), other_options_maps):
-        if omap.get('insert_pythonpath', False) and omap.get('filename'):
-            pythonpath.add(str(Path(omap['filename']).parent))
-    result['pythonpath'] = sorted(pythonpath)
+    result['pythonpath'] = []
     return result
 
 
@@ -227,13 +241,13 @@ def _resolve_plugin_module(plugin_name: str) -> Any:
     builtin = _BUILTIN_PLUGIN_MODULES.get(plugin_name)
     if builtin is not None:
         return builtin
-    if plugin_name.startswith('beancount.plugins.'):
-        suffix = plugin_name.removeprefix('beancount.plugins.')
-        try:
-            return importlib.import_module(f'pyledger.plugins.{suffix}')
-        except ImportError:
-            pass
-    return importlib.import_module(plugin_name)
+    for prefix in ('beancount.plugins.', 'pyledger.plugins.'):
+        if plugin_name.startswith(prefix):
+            suffix = plugin_name.removeprefix(prefix)
+            if suffix in _BUILTIN_PLUGIN_NAMES:
+                return importlib.import_module(f'pyledger.plugins.{suffix}')
+            break
+    raise ImportError(f'Plugin "{plugin_name}" is not a built-in plugin')
 
 
 def run_transformations(
@@ -263,14 +277,11 @@ def run_transformations(
             module = _resolve_plugin_module(plugin_name)
             if not hasattr(module, '__plugins__'):
                 continue
-        except ImportError:
-            import traceback
-
-            formatted_tb = traceback.format_exc().replace('\n', '\n  ')
+        except ImportError as exc:
             errors.append(
                 LoadError(
                     new_metadata('<load>', 0),
-                    f'Error importing "{plugin_name}": {formatted_tb}',
+                    f'Error importing "{plugin_name}": {exc}',
                 ),
             )
             continue
@@ -287,16 +298,12 @@ def run_transformations(
                 try:
                     entries, plugin_errors = callback(entries, options_map, *args)
                     errors.extend(plugin_errors)
-                except Exception as exc:
-                    if isinstance(exc, SystemExit):
-                        raise
-                    import traceback
-
-                    formatted_tb = traceback.format_exc().replace('\n', '\n  ')
+                except Exception as exc:  # ruff: ignore[blind-except]
                     errors.append(
                         LoadError(
                             new_metadata('<load>', 0),
-                            f'Error applying plugin "{plugin_name}": {formatted_tb}',
+                            f'Error applying plugin "{plugin_name}": '
+                            f'{type(exc).__name__}: {exc}',
                         ),
                     )
                     continue
@@ -328,20 +335,14 @@ def _load(
         entries, balance_errors = booking.book(raw_entries, options_map)
         parse_errors.extend(balance_errors)
 
-    saved_pythonpath = list(sys.path)
-    try:
-        if options_map.get('pythonpath'):
-            sys.path[0:0] = options_map['pythonpath']
-        with _log_time('pyledger.loader.run_transformations', log_timings, indent=1):
-            entries, errors = run_transformations(
-                entries,
-                parse_errors,
-                options_map,
-                log_timings=log_timings,
-                extra_plugins=extra_plugins,
-            )
-    finally:
-        sys.path[:] = saved_pythonpath
+    with _log_time('pyledger.loader.run_transformations', log_timings, indent=1):
+        entries, errors = run_transformations(
+            entries,
+            parse_errors,
+            options_map,
+            log_timings=log_timings,
+            extra_plugins=extra_plugins,
+        )
 
     with _log_time('pyledger.ops.validation', log_timings, indent=1):
         valid_errors = validation.validate(entries, options_map, extra_validations)
@@ -359,8 +360,7 @@ def load_file(
     encoding: str | None = None,
     extra_plugins: Sequence[tuple[str, str | None]] | None = None,
 ) -> tuple[list[Directive], list[LedgerError], Options]:
-    expanded = os.path.expandvars(str(Path(filename).expanduser()))
-    file_path = Path(expanded)
+    file_path = Path(filename).expanduser()
     if not file_path.is_absolute():
         file_path = Path.cwd() / file_path
     normalized = os.path.normpath(str(file_path))

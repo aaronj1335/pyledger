@@ -1,5 +1,7 @@
 .venv/
 env/
+.env
+.env.*
 __pycache__/
 *.py[cod]
 *.picklecache
@@ -7,6 +9,9 @@ __pycache__/
 build/
 dist/
 .ipynb_checkpoints
+.coverage
+.DS_Store
+*.log
 
 # Claude Code: ignore personal/local files (e.g. settings.local.json) but track
 # the shared, committed config and hooks.

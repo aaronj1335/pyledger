@@ -28,8 +28,11 @@ def _group_postings_by_weight_currency(
         currency = posting.units.currency
         if posting.cost is not None:
             currency = posting.cost.currency
-            if posting.price is not None:
-                assert posting.price.currency == currency
+            if posting.price is not None and posting.price.currency != currency:
+                raise ValueError(
+                    f'Price currency {posting.price.currency!r} does not match '
+                    f'cost currency {currency!r}',
+                )
         if posting.price is not None:
             has_price = True
         curmap[currency].append(posting)
@@ -55,7 +58,8 @@ def _get_neutralizing_postings(
             new_postings.append(cleaned)
 
         only_pos = inv.get_only_position()
-        assert only_pos is not None
+        if only_pos is None:
+            raise RuntimeError(f'Expected single position for currency {currency!r}')
         acc = account_mod.join(base_account, currency)
         new_accounts.add(acc)
         new_postings.append(Posting(acc, -only_pos.units, None, None, None, None))
