@@ -51,8 +51,9 @@ def verify_document_files_exist(
     _options_map: Options,
 ) -> tuple[list[Directive], list[LedgerError]]:
     errors: list[LedgerError] = []
+    doc_type = Document
     for entry in entries:
-        if isinstance(entry, Document) and not Path(entry.filename).exists():
+        if type(entry) is doc_type and not Path(entry.filename).exists():
             errors.append(
                 DocumentError(
                     entry.meta,

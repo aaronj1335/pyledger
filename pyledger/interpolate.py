@@ -69,7 +69,9 @@ def compute_residual(postings: Iterable[AnyPosting]) -> Inventory:
     return inv
 
 
-_COMMON_USD_TOL_DEFAULT = ImmutableDictWithDefault({'USD': D('0.005')}, default=ZERO)
+_EMPTY_TOL = ImmutableDictWithDefault({}, default=ZERO)
+_SINGLE_TOL_CACHE: dict[tuple[str, int, Decimal], ImmutableDictWithDefault] = {}
+_QUANTUM_CACHE: dict[Decimal, Decimal | None] = {}
 
 
 def infer_tolerances(
@@ -78,9 +80,12 @@ def infer_tolerances(
     use_cost: bool | None = None,
     mode: str = 'max',
 ) -> ImmutableDictWithDefault:
-    if mode not in {'max', 'min'}:
+    if mode == 'max':
+        mode_is_max = True
+    elif mode == 'min':
+        mode_is_max = False
+    else:
         raise ValueError(f'Invalid tolerance mode: {mode!r}')
-    agg = max if mode == 'max' else min
 
     if use_cost is None:
         use_cost = bool(options_map['infer_tolerance_from_cost'])
@@ -88,6 +93,64 @@ def infer_tolerances(
     tolerance_multiplier: Decimal = options_map['tolerance_multiplier']
     default_tolerances: dict[str, Decimal] = options_map['inferred_tolerance_default']
 
+    if not default_tolerances and not use_cost and tolerance_multiplier > ZERO:
+        first_cur: str | None = None
+        first_expo = 0
+        multi: dict[str, int] | None = None
+        amt_type = Amount
+        auto_meta = AUTOMATIC_META
+        for posting in postings:
+            pmeta = posting[5]
+            if pmeta is not None and auto_meta in pmeta:
+                continue
+            units = posting[1]
+            if type(units) is not amt_type:
+                continue
+            expo = units[0].as_tuple().exponent
+            if type(expo) is not int or expo >= 0:
+                continue
+            cur = units[1]
+            if multi is None:
+                if first_cur is None:
+                    first_cur = cur
+                    first_expo = expo
+                elif cur == first_cur:
+                    if mode_is_max:
+                        first_expo = max(first_expo, expo)
+                    elif expo < first_expo:
+                        first_expo = expo
+                else:
+                    multi = {first_cur: first_expo, cur: expo}
+            else:
+                prev = multi.get(cur)
+                if prev is None:
+                    multi[cur] = expo
+                elif mode_is_max:
+                    if expo > prev:
+                        multi[cur] = expo
+                elif expo < prev:
+                    multi[cur] = expo
+        if multi is None:
+            if first_cur is None:
+                return _EMPTY_TOL
+            key = (first_cur, first_expo, tolerance_multiplier)
+            cached = _SINGLE_TOL_CACHE.get(key)
+            if cached is None:
+                cached = ImmutableDictWithDefault(
+                    {first_cur: ONE.scaleb(first_expo) * tolerance_multiplier},
+                    default=ZERO,
+                )
+                _SINGLE_TOL_CACHE[key] = cached
+            return cached
+        return ImmutableDictWithDefault(
+            {
+                cur: ONE.scaleb(expo) * tolerance_multiplier
+                for cur, expo in multi.items()
+            },
+            default=ZERO,
+        )
+
+    agg = max if mode_is_max else min
     tolerances: dict[str, Decimal] = {}
     if default_tolerances:
         seen_currencies: set[str] = set()
@@ -165,8 +228,12 @@ def quantize_with_tolerance(
 ) -> Decimal:
     tolerance = tolerances.get(currency)
     if tolerance:
-        quantum = (tolerance * 2).normalize()
-        if is_tolerance_user_specified(quantum):
+        quantum = _QUANTUM_CACHE.get(tolerance)
+        if quantum is None and tolerance not in _QUANTUM_CACHE:
+            cand = (tolerance * 2).normalize()
+            quantum = cand if is_tolerance_user_specified(cand) else None
+            _QUANTUM_CACHE[tolerance] = quantum
+        if quantum is not None:
             number = number.quantize(quantum)
     return number
 

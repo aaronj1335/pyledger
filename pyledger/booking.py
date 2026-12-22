@@ -3,7 +3,7 @@ import datetime
 import enum
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from . import interpolate
 from .inventory import Inventory
@@ -62,91 +62,138 @@ def _get_bucket_currency(refer: _Refer) -> str | None:
     return None
 
 
+def _refer_index(refer: _Refer) -> int:
+    return refer[0]
+
+
 def _categorize_by_currency(
     entry: Transaction | RawTransaction,
     balances: dict[str, Inventory],
 ) -> tuple[list[tuple[str, list[_Refer]]], list[LedgerError]]:
     errors: list[LedgerError] = []
-    groups: dict[str, list[_Refer]] = collections.defaultdict(list)
+    groups: dict[str, list[_Refer]] = {}
     sortdict: dict[str, int] = {}
     auto_postings: list[_Refer] = []
     unknown: list[_Refer] = []
+    has_missing = False
+    missing_sentinel = MISSING
+    tuple_new: Any = tuple.__new__
+    refer_type = _Refer
 
-    for index, posting in enumerate(entry.postings):
-        units = posting.units
-        cost = posting.cost
-        price = posting.price
+    for index, posting in enumerate(entry[7]):
+        units = posting[1]
+        cost = posting[2]
+        price = posting[3]
 
         units_currency: str | type[MISSING] | None = (
-            units.currency if units is not None else None
+            units[1] if units is not None else None
         )
+        cost_any: Any = cost
         cost_currency: str | type[MISSING] | None = (
-            cost.currency if cost is not None else None
+            cost_any[2]
+            if type(cost) is CostSpec
+            else (cost_any[1] if cost is not None else None)
         )
         price_currency: str | type[MISSING] | None = (
-            price.currency if price is not None else None
+            price[1] if price is not None else None
         )
 
-        if cost_currency is MISSING and isinstance(price_currency, str):
+        if cost_currency is missing_sentinel and type(price_currency) is str:
             cost_currency = price_currency
-        if price_currency is MISSING and isinstance(cost_currency, str):
+        if price_currency is missing_sentinel and type(cost_currency) is str:
             price_currency = cost_currency
 
-        refer = _Refer(index, units_currency, cost_currency, price_currency)
+        if (
+            units_currency is missing_sentinel
+            or cost_currency is missing_sentinel
+            or price_currency is missing_sentinel
+        ):
+            has_missing = True
+
+        refer = tuple_new(
+            refer_type, (index, units_currency, cost_currency, price_currency),
+        )
 
         if units is None and cost_currency is None and price_currency is None:
             auto_postings.append(refer)
         else:
-            currency = _get_bucket_currency(refer)
+            if type(cost_currency) is str:
+                currency: str | None = cost_currency
+            elif type(price_currency) is str:
+                currency = price_currency
+            elif (
+                cost_currency is None
+                and price_currency is None
+                and type(units_currency) is str
+            ):
+                currency = units_currency
+            else:
+                currency = None
             if currency is not None:
-                sortdict.setdefault(currency, index)
-                groups[currency].append(refer)
+                glist = groups.get(currency)
+                if glist is None:
+                    groups[currency] = [refer]
+                    sortdict[currency] = index
+                else:
+                    glist.append(refer)
             else:
                 unknown.append(refer)
 
     if len(unknown) == 1 and len(groups) == 1:
         index, units_currency, cost_currency, price_currency = unknown.pop()
-        other_currency = next(iter(groups.keys()))
+        other_currency = next(iter(groups))
         if price_currency is None and cost_currency is None:
             units_currency = other_currency
         else:
-            if price_currency is MISSING:
+            if price_currency is missing_sentinel:
                 price_currency = other_currency
-            if cost_currency is MISSING:
+            if cost_currency is missing_sentinel:
                 cost_currency = other_currency
-        refer = _Refer(index, units_currency, cost_currency, price_currency)
+        refer = tuple_new(
+            refer_type, (index, units_currency, cost_currency, price_currency),
+        )
         currency = _get_bucket_currency(refer)
         if currency is None:
             raise ValueError('Expected non-null bucket currency')
-        sortdict.setdefault(currency, index)
-        groups[currency].append(refer)
+        glist = groups.get(currency)
+        if glist is None:
+            groups[currency] = [refer]
+            sortdict[currency] = index
+        else:
+            glist.append(refer)
 
     for refer in unknown:
         index, units_currency, cost_currency, price_currency = refer
-        posting = entry.postings[index]
+        posting = entry[7][index]
         balance = balances.get(posting.account)
         if balance is None:
             balance = Inventory()
 
-        if units_currency is MISSING:
+        if units_currency is missing_sentinel:
             balance_currencies = balance.currencies()
             if len(balance_currencies) == 1:
                 units_currency = balance_currencies.pop()
 
-        if cost_currency is MISSING or price_currency is MISSING:
+        if cost_currency is missing_sentinel or price_currency is missing_sentinel:
             balance_cost_currencies = balance.cost_currencies()
             if len(balance_cost_currencies) == 1:
                 bal_cost_cur = balance_cost_currencies.pop()
-                if price_currency is MISSING:
+                if price_currency is missing_sentinel:
                     price_currency = bal_cost_cur
-                if cost_currency is MISSING:
+                if cost_currency is missing_sentinel:
                     cost_currency = bal_cost_cur
 
-        resolved = _Refer(index, units_currency, cost_currency, price_currency)
+        resolved = tuple_new(
+            refer_type, (index, units_currency, cost_currency, price_currency),
+        )
         currency = _get_bucket_currency(resolved)
         if currency is not None:
-            sortdict.setdefault(currency, index)
-            groups[currency].append(resolved)
+            glist = groups.get(currency)
+            if glist is None:
+                groups[currency] = [resolved]
+                sortdict[currency] = index
+            else:
+                glist.append(resolved)
         else:
             errors.append(
                 CategorizationError(
@@ -156,22 +203,24 @@ def _categorize_by_currency(
                 ),
             )
 
-    for refers in groups.values():
-        for rindex, refer in enumerate(refers):
-            if refer.units_currency is MISSING:
-                posting = entry.postings[refer.posting_index]
-                balance = balances.get(posting.account)
-                if balance is None:
-                    continue
-                balance_currencies = balance.currencies()
-                if len(balance_currencies) == 1:
-                    refers[rindex] = refer._replace(
-                        units_currency=balance_currencies.pop(),
-                    )
+    if has_missing:
+        for refers in groups.values():
+            for rindex, refer in enumerate(refers):
+                if refer[1] is missing_sentinel:
+                    posting = entry[7][refer[0]]
+                    balance = balances.get(posting.account)
+                    if balance is None:
+                        continue
+                    balance_currencies = balance.currencies()
+                    if len(balance_currencies) == 1:
+                        refers[rindex] = tuple_new(
+                            refer_type,
+                            (refer[0], balance_currencies.pop(), refer[2], refer[3]),
+                        )
 
     if len(auto_postings) > 1:
         refer = auto_postings[-1]
-        posting = entry.postings[refer.posting_index]
+        posting = entry[7][refer[0]]
         errors.append(
             CategorizationError(
                 posting.meta or entry.meta,
@@ -182,27 +231,30 @@ def _categorize_by_currency(
         auto_postings = auto_postings[:1]
 
     for refer in auto_postings:
+        r_idx = refer[0]
         for currency, glist in groups.items():
-            sortdict.setdefault(currency, refer.posting_index)
-            glist.append(_Refer(refer.posting_index, currency, None, None))
+            glist.append(tuple_new(refer_type, (r_idx, currency, None, None)))
 
-    for refers in groups.values():
-        for refer in refers:
-            posting = entry.postings[refer.posting_index]
-            for cur_val, name in (
-                (refer.units_currency, 'units'),
-                (refer.cost_currency, 'cost'),
-                (refer.price_currency, 'price'),
-            ):
-                if cur_val is MISSING:
-                    errors.append(
-                        CategorizationError(
-                            posting.meta or entry.meta,
-                            f'Could not resolve {name} currency',
-                            entry,
-                        ),
-                    )
+    if has_missing:
+        for refers in groups.values():
+            for refer in refers:
+                posting = entry[7][refer[0]]
+                for cur_val, name in (
+                    (refer[1], 'units'),
+                    (refer[2], 'cost'),
+                    (refer[3], 'price'),
+                ):
+                    if cur_val is missing_sentinel:
+                        errors.append(
+                            CategorizationError(
+                                posting.meta or entry.meta,
+                                f'Could not resolve {name} currency',
+                                entry,
+                            ),
+                        )
 
+    if len(groups) <= 1:
+        return list(groups.items()), errors
     sorted_groups = sorted(groups.items(), key=lambda item: sortdict[item[0]])
     return sorted_groups, errors
 
@@ -212,55 +264,68 @@ def _replace_currencies(
     refer_groups: list[tuple[str, list[_Refer]]],
 ) -> list[tuple[str, list[RawPosting]]]:
     new_groups: list[tuple[str, list[RawPosting]]] = []
+    tuple_new: Any = tuple.__new__
+    raw_posting_type = RawPosting
+    amt_type = Amount
+    inc_type = IncompleteAmount
+    costspec_type = CostSpec
+    missing_sentinel = MISSING
+    dec_type = Decimal
+
     for currency, refers in refer_groups:
+        ordered_refers = refers
+        n_refers = len(refers)
+        if n_refers > 1:
+            for i in range(1, n_refers):
+                if refers[i][0] < refers[i - 1][0]:
+                    ordered_refers = sorted(refers, key=_refer_index)
+                    break
         new_postings: list[RawPosting] = []
-        for refer in sorted(refers, key=lambda r: r.posting_index):
-            posting = postings[refer.posting_index]
-            units = posting.units
-            cost = posting.cost
-            price = posting.price
+        for refer in ordered_refers:
+            posting = postings[refer[0]]
+            units = posting[1]
+            cost = posting[2]
+            price = posting[3]
+            orig_cost = cost
+            orig_price = price
 
             if units is None:
-                new_units: Amount | IncompleteAmount | None = IncompleteAmount(
-                    MISSING, refer.units_currency,
+                new_units: Amount | IncompleteAmount | None = tuple_new(
+                    inc_type, (missing_sentinel, refer[1]),
                 )
-            elif isinstance(units, IncompleteAmount):
-                ucur = (
-                    refer.units_currency
-                    if units.currency is MISSING
-                    else units.currency
-                )
-                if isinstance(units.number, Decimal) and isinstance(ucur, str):
-                    new_units = Amount(units.number, ucur)
+            elif type(units) is inc_type:
+                ucur = refer[1] if units[1] is missing_sentinel else units[1]
+                if type(units[0]) is dec_type and type(ucur) is str:
+                    new_units = tuple_new(amt_type, (units[0], ucur))
                 else:
-                    new_units = IncompleteAmount(units.number, ucur)
+                    new_units = tuple_new(inc_type, (units[0], ucur))
             else:
                 new_units = units
 
-            if isinstance(cost, CostSpec) and cost.currency is MISSING:
-                cost = cost._replace(currency=refer.cost_currency)
+            if type(cost) is costspec_type and cost[2] is missing_sentinel:
+                cost = tuple_new(costspec_type, (cost[0], cost[1], refer[2], *cost[3:]))
 
-            if isinstance(price, IncompleteAmount):
-                pcur = (
-                    refer.price_currency
-                    if price.currency is MISSING
-                    else price.currency
-                )
-                if isinstance(price.number, Decimal) and isinstance(pcur, str):
-                    price = Amount(price.number, pcur)
+            if type(price) is inc_type:
+                pcur = refer[3] if price[1] is missing_sentinel else price[1]
+                if type(price[0]) is dec_type and type(pcur) is str:
+                    price = tuple_new(amt_type, (price[0], pcur))
                 else:
-                    price = IncompleteAmount(price.number, pcur)
+                    price = tuple_new(inc_type, (price[0], pcur))
 
-            new_postings.append(
-                RawPosting(
-                    posting.account,
-                    new_units,
-                    cost,
-                    price,
-                    posting.flag,
-                    posting.meta,
-                ),
-            )
+            if (
+                type(posting) is raw_posting_type
+                and new_units is units
+                and cost is orig_cost
+                and price is orig_price
+            ):
+                new_postings.append(posting)
+            else:
+                new_postings.append(
+                    tuple_new(
+                        raw_posting_type,
+                        (posting[0], new_units, cost, price, posting[4], posting[5]),
+                    ),
+                )
         new_groups.append((currency, new_postings))
     return new_groups
 
@@ -491,89 +556,142 @@ def _book_reductions(
     methods: dict[str, Booking],
 ) -> tuple[list[RawPosting], list[LedgerError]]:
     errors: list[LedgerError] = []
-    local_balances: dict[str, Inventory] = {}
+    local_balances: dict[str, Inventory] | None = None
     booked_postings: list[RawPosting] = []
+    tuple_new: Any = tuple.__new__
+    booking_none = Booking.NONE
+    booking_fifo = Booking.FIFO
+    amt_type = Amount
+    costspec_type = CostSpec
+    n_postings = len(group_postings)
 
-    for posting in group_postings:
-        units = posting.units
-        costspec = posting.cost
-        acct = posting.account
+    for p_idx, posting in enumerate(group_postings):
+        units = posting[1]
+        costspec = posting[2]
 
-        if costspec is None or not isinstance(units, Amount):
+        if costspec is None or type(units) is not amt_type:
             booked_postings.append(posting)
             continue
 
-        if not isinstance(costspec, CostSpec):
+        if type(costspec) is not costspec_type:
             booked_postings.append(posting)
             continue
 
+        acct = posting[0]
         method = methods[acct]
-        if acct not in local_balances:
-            previous_balance = balances.get(acct)
-            local_balances[acct] = (
-                Inventory(previous_balance)
-                if previous_balance is not None
-                else Inventory()
-            )
-        balance = local_balances[acct]
+        balance = local_balances.get(acct) if local_balances is not None else None
+        owned = balance is not None
+        if not owned:
+            balance = balances.get(acct)
 
-        if method is not Booking.NONE and balance.is_reduced_by(units):
+        if (
+            method is not booking_none
+            and balance is not None
+            and balance.is_reduced_by(units)
+        ):
             cost_number = _compute_cost_number(costspec, units)
-            matches: list[Position] = []
-            for pos in balance:
-                if units.currency and pos.units.currency != units.currency:
-                    continue
-                if pos.cost is None:
-                    continue
-                if cost_number is not None and pos.cost.number != cost_number:
-                    continue
-                if (
-                    isinstance(costspec.currency, str)
-                    and pos.cost.currency != costspec.currency
-                ):
-                    continue
-                if costspec.date and pos.cost.date != costspec.date:
-                    continue
-                if costspec.label and pos.cost.label != costspec.label:
-                    continue
-                matches.append(pos)
-
-            if not matches:
-                posting_repr = (
-                    f'Posting(account={posting.account!r}, '
-                    f'units={posting.units!r}, '
-                    f'cost={posting.cost!r}, '
-                    f'price={posting.price!r}, '
-                    f'flag={posting.flag!r}, '
-                    f'meta={posting.meta!r})'
+            units_currency = units[1]
+            spec_currency = costspec[2]
+            spec_cur_str = spec_currency if type(spec_currency) is str else None
+            spec_date = costspec[3]
+            spec_label = costspec[4]
+            fifo_res = (
+                balance.reduce_fifo(
+                    units[0],
+                    units_currency,
+                    cost_number,
+                    spec_cur_str,
+                    spec_date,
+                    spec_label,
                 )
-                errors.append(
-                    ReductionError(
-                        entry.meta,
-                        f'No position matches "{posting_repr}" '
-                        f'against balance {balance}',
-                        entry,
-                    ),
-                )
-                return [], errors
-
-            reduction_postings, _, ambi_errors = _handle_ambiguous_matches(
-                entry, posting, matches, method,
+                if method is booking_fifo
+                else None
             )
-            if ambi_errors:
-                errors.extend(ambi_errors)
-                return [], errors
+            if fifo_res is not None:
+                p_type = type(posting)
+                p_tail = posting[3:]
+                reduction_postings = [
+                    tuple_new(p_type, (acct, r_units, r_cost, *p_tail))
+                    for r_units, r_cost in fifo_res
+                ]
+            else:
+                matches: list[Position] = []
+                for pos in balance:
+                    if units_currency and pos[0][1] != units_currency:
+                        continue
+                    pos_cost = pos[1]
+                    if pos_cost is None:
+                        continue
+                    if cost_number is not None and pos_cost[0] != cost_number:
+                        continue
+                    if spec_cur_str is not None and pos_cost[1] != spec_cur_str:
+                        continue
+                    if spec_date and pos_cost[2] != spec_date:
+                        continue
+                    if spec_label and pos_cost[3] != spec_label:
+                        continue
+                    matches.append(pos)
+
+                if not matches:
+                    posting_repr = (
+                        f'Posting(account={posting.account!r}, '
+                        f'units={posting.units!r}, '
+                        f'cost={posting.cost!r}, '
+                        f'price={posting.price!r}, '
+                        f'flag={posting.flag!r}, '
+                        f'meta={posting.meta!r})'
+                    )
+                    errors.append(
+                        ReductionError(
+                            entry.meta,
+                            f'No position matches "{posting_repr}" '
+                            f'against balance {balance}',
+                            entry,
+                        ),
+                    )
+                    return [], errors
+
+                reduction_postings, _, ambi_errors = _handle_ambiguous_matches(
+                    entry, posting, matches, method,
+                )
+                if ambi_errors:
+                    errors.extend(ambi_errors)
+                    return [], errors
 
             booked_postings.extend(reduction_postings)
-            for red in reduction_postings:
-                balance.add_position(red)
-        else:
-            aug_posting = (
-                posting._replace(cost=costspec._replace(date=entry.date))
-                if costspec.date is None
-                else posting
+            if p_idx + 1 < n_postings:
+                need_local = False
+                for j in range(p_idx + 1, n_postings):
+                    later = group_postings[j]
+                    if later[0] == acct and later[2] is not None:
+                        need_local = True
+                        break
+                if need_local:
+                    if not owned:
+                        balance = Inventory(balance)
+                        if local_balances is None:
+                            local_balances = {acct: balance}
+                        else:
+                            local_balances[acct] = balance
+                    for red in reduction_postings:
+                        balance.add_position(red)
+        elif costspec[3] is None:
+            booked_postings.append(
+                tuple_new(
+                    type(posting),
+                    (
+                        acct,
+                        units,
+                        tuple_new(
+                            costspec_type,
+                            (*costspec[:3], entry[1], *costspec[4:]),
+                        ),
+                        *posting[3:],
+                    ),
+                ),
             )
-            booked_postings.append(aug_posting)
+        else:
+            booked_postings.append(posting)
 
     return booked_postings, errors
 
@@ -583,60 +701,58 @@ def _convert_costspec_to_cost(
     entry: Transaction | RawTransaction,
     errors: list[LedgerError],
 ) -> Posting | None:
-    units = posting.units
-    if not isinstance(units, Amount):
+    units = posting[1]
+    if type(units) is not Amount:
         errors.append(
-            BookingError(entry.meta, 'Transaction has incomplete elements', entry),
+            BookingError(entry[0], 'Transaction has incomplete elements', entry),
         )
         return None
-    price = posting.price
-    if price is not None and not isinstance(price, Amount):
+    price = posting[3]
+    if price is not None and type(price) is not Amount:
         errors.append(
-            BookingError(entry.meta, 'Transaction has incomplete elements', entry),
+            BookingError(entry[0], 'Transaction has incomplete elements', entry),
         )
         return None
-    cost = posting.cost
+    cost = posting[2]
     final_cost: Cost | None
+    tuple_new: Any = tuple.__new__
     if isinstance(cost, CostSpec):
-        if not isinstance(cost.currency, str):
+        cost_cur = cost[2]
+        if type(cost_cur) is not str:
             errors.append(
-                BookingError(entry.meta, 'Transaction has incomplete elements', entry),
+                BookingError(entry[0], 'Transaction has incomplete elements', entry),
             )
             return None
-        number_per = cost.number_per
-        number_total = cost.number_total
-        if isinstance(number_total, Decimal):
-            units_number = abs(units.number)
+        number_per = cost[0]
+        number_total = cost[1]
+        if type(number_total) is Decimal:
+            units_number = abs(units[0])
             if units_number == ZERO:
                 errors.append(
                     InterpolationError(
-                        posting.meta or entry.meta,
+                        posting[5] or entry[0],
                         f'Amount is zero: "{units}"',
                         None,
                     ),
                 )
                 return None
             cost_total = number_total
-            if isinstance(number_per, Decimal):
+            if type(number_per) is Decimal:
                 cost_total += number_per * units_number
             unit_cost = cost_total / units_number
-        elif isinstance(number_per, Decimal):
+        elif type(number_per) is Decimal:
             unit_cost = number_per
         else:
             errors.append(
-                BookingError(entry.meta, 'Transaction has incomplete elements', entry),
+                BookingError(entry[0], 'Transaction has incomplete elements', entry),
             )
             return None
-        final_cost = Cost(unit_cost, cost.currency, cost.date, cost.label)
+        final_cost = tuple_new(Cost, (unit_cost, cost_cur, cost[3], cost[4]))
     else:
         final_cost = cost
-    return Posting(
-        posting.account,
-        units,
-        final_cost,
-        price,
-        posting.flag,
-        posting.meta,
+    return tuple_new(
+        Posting,
+        (posting[0], units, final_cost, price, posting[4], posting[5]),
     )
 
 
@@ -648,33 +764,37 @@ def _interpolate_group(
 ) -> tuple[list[Posting], list[LedgerError]]:
     errors: list[LedgerError] = []
     incomplete: list[tuple[_MissingType, int]] = []
+    dec_type = Decimal
+    costspec_type = CostSpec
+    missing_sentinel = MISSING
+    tuple_new: Any = tuple.__new__
 
     for index, posting in enumerate(postings):
-        units = posting.units
-        cost = posting.cost
-        price = posting.price
+        units = posting[1]
+        cost = posting[2]
+        price = posting[3]
 
-        if units is None or not isinstance(units.number, Decimal):
+        if units is None or type(units[0]) is not dec_type:
             incomplete.append((_MissingType.UNITS, index))
 
-        if isinstance(cost, CostSpec):
-            if cost.number_per is MISSING:
+        if type(cost) is costspec_type:
+            if cost[0] is missing_sentinel:
                 incomplete.append((_MissingType.COST_PER, index))
-            if cost.number_total is MISSING:
+            if cost[1] is missing_sentinel:
                 incomplete.append((_MissingType.COST_TOTAL, index))
 
-        if price is not None and not isinstance(price.number, Decimal):
+        if price is not None and type(price[0]) is not dec_type:
             incomplete.append((_MissingType.PRICE, index))
 
     out_postings: list[Posting] = []
-    if len(incomplete) == 0:
+    if not incomplete:
         for p in postings:
             converted = _convert_costspec_to_cost(p, entry, errors)
             if converted is not None:
                 out_postings.append(converted)
     elif len(incomplete) > 1:
         _, posting_index = incomplete[0]
-        meta = postings[posting_index].meta or entry.meta
+        meta = postings[posting_index][5] or entry[0]
         errors.append(
             InterpolationError(
                 meta,
@@ -689,6 +809,11 @@ def _interpolate_group(
 
         other_converted: list[Posting] = []
         converted_slots: list[Posting | None] = []
+        automatic_residual = interpolate.AUTOMATIC_RESIDUAL
+        zero = ZERO
+        weight_sum = zero
+        first_wcur: str | None = None
+        single_cur = True
         for i, p in enumerate(postings):
             if i == index:
                 converted_slots.append(None)
@@ -696,116 +821,186 @@ def _interpolate_group(
                 conv = _convert_costspec_to_cost(p, entry, errors)
                 if conv is not None:
                     other_converted.append(conv)
+                    if single_cur:
+                        pmeta = conv[5]
+                        if pmeta is None or not pmeta.get(automatic_residual):
+                            c_units = conv[1]
+                            c_cost = conv[2]
+                            if c_cost is not None:
+                                w_cur = c_cost[1]
+                                w_num = c_cost[0] * c_units[0]
+                            else:
+                                c_price = conv[3]
+                                if c_price is not None:
+                                    w_cur = c_price[1]
+                                    w_num = c_price[0] * c_units[0]
+                                else:
+                                    w_cur = c_units[1]
+                                    w_num = c_units[0]
+                            if first_wcur is None:
+                                first_wcur = w_cur
+                                weight_sum = w_num
+                            elif w_cur == first_wcur:
+                                weight_sum += w_num
+                            else:
+                                single_cur = False
                 converted_slots.append(conv)
 
-        residual = interpolate.compute_residual(other_converted)
-        if not residual.is_empty():
-            respos = next(iter(residual))
-            weight = -respos.units.number
+        if single_cur:
+            weight = -weight_sum if weight_sum != zero else zero
         else:
-            weight = ZERO
+            residual = interpolate.compute_residual(other_converted)
+            if not residual.is_empty():
+                respos = next(iter(residual))
+                weight = -respos.units.number
+            else:
+                weight = zero
 
         new_raw: RawPosting | None = None
+        fast_posting: Posting | None = None
         if missing == _MissingType.UNITS:
-            units = incomplete_posting.units
-            if units is None or not isinstance(units.currency, str):
+            units = incomplete_posting[1]
+            if units is None or type(units[1]) is not str:
                 raise TypeError('Expected units with string currency')
-            cost = incomplete_posting.cost
-            if isinstance(cost, CostSpec):
-                if cost.number_per == ZERO:
-                    errors.append(
-                        InterpolationError(
-                            incomplete_posting.meta or entry.meta,
-                            'Cannot infer per-unit cost only from total',
+            u_cur = units[1]
+            cost = incomplete_posting[2]
+            if cost is None and incomplete_posting[3] is None:
+                units_number = interpolate.quantize_with_tolerance(
+                    tolerances, u_cur, weight,
+                )
+                if weight != zero:
+                    p_meta = incomplete_posting[5]
+                    new_meta = p_meta.copy() if p_meta is not None else {}
+                    new_meta[interpolate.AUTOMATIC_META] = True
+                    fast_posting = tuple_new(
+                        Posting,
+                        (
+                            incomplete_posting[0],
+                            tuple_new(Amount, (units_number, u_cur)),
                             None,
+                            None,
+                            incomplete_posting[4],
+                            new_meta,
                         ),
                     )
-                    return [], errors
-                if not isinstance(cost.number_per, Decimal):
-                    raise TypeError('Expected Decimal cost.number_per')
-                cost_total = (
-                    cost.number_total
-                    if isinstance(cost.number_total, Decimal)
-                    else ZERO
-                )
-                units_number = (weight - cost_total) / cost.number_per
-            elif isinstance(cost, Cost):
-                units_number = weight / cost.number
-            elif isinstance(incomplete_posting.price, Amount):
-                units_number = weight / incomplete_posting.price.number
             else:
-                units_number = weight
+                if type(cost) is costspec_type:
+                    if cost[0] == zero:
+                        errors.append(
+                            InterpolationError(
+                                incomplete_posting[5] or entry[0],
+                                'Cannot infer per-unit cost only from total',
+                                None,
+                            ),
+                        )
+                        return [], errors
+                    if type(cost[0]) is not dec_type:
+                        raise TypeError('Expected Decimal cost.number_per')
+                    cost_total = (
+                        cost[1] if type(cost[1]) is dec_type else zero
+                    )
+                    units_number = (weight - cost_total) / cost[0]
+                elif type(cost) is Cost:
+                    units_number = weight / cost[0]
+                elif type(incomplete_posting[3]) is Amount:
+                    units_number = weight / incomplete_posting[3][0]
+                else:
+                    units_number = weight
 
-            units_number = interpolate.quantize_with_tolerance(
-                tolerances, units.currency, units_number,
-            )
-            if weight != ZERO:
-                new_raw = incomplete_posting._replace(
-                    units=Amount(units_number, units.currency),
+                units_number = interpolate.quantize_with_tolerance(
+                    tolerances, u_cur, units_number,
                 )
+                if weight != zero:
+                    new_raw = tuple_new(
+                        type(incomplete_posting),
+                        (
+                            incomplete_posting[0],
+                            tuple_new(Amount, (units_number, u_cur)),
+                            *incomplete_posting[2:],
+                        ),
+                    )
         elif missing == _MissingType.COST_PER:
-            units = incomplete_posting.units
-            cost = incomplete_posting.cost
-            if not isinstance(units, Amount) or not isinstance(cost, CostSpec):
+            units = incomplete_posting[1]
+            cost = incomplete_posting[2]
+            if type(units) is not Amount or type(cost) is not costspec_type:
                 raise TypeError('Expected Amount units and CostSpec cost')
-            if units.number != ZERO:
-                cost_total = (
-                    cost.number_total
-                    if isinstance(cost.number_total, Decimal)
-                    else ZERO
-                )
-                number_per = (weight - cost_total) / units.number
-                new_raw = incomplete_posting._replace(
-                    cost=cost._replace(number_per=number_per),
+            if units[0] != zero:
+                cost_total = cost[1] if type(cost[1]) is dec_type else zero
+                number_per = (weight - cost_total) / units[0]
+                new_raw = tuple_new(
+                    type(incomplete_posting),
+                    (
+                        incomplete_posting[0],
+                        units,
+                        tuple_new(costspec_type, (number_per, *cost[1:])),
+                        *incomplete_posting[3:],
+                    ),
                 )
         elif missing == _MissingType.COST_TOTAL:
-            units = incomplete_posting.units
-            cost = incomplete_posting.cost
-            if not isinstance(units, Amount) or not isinstance(cost, CostSpec):
+            units = incomplete_posting[1]
+            cost = incomplete_posting[2]
+            if type(units) is not Amount or type(cost) is not costspec_type:
                 raise TypeError('Expected Amount units and CostSpec cost')
-            if not isinstance(cost.number_per, Decimal):
+            if type(cost[0]) is not dec_type:
                 raise TypeError('Expected Decimal cost.number_per')
-            number_total = weight - cost.number_per * units.number
-            new_raw = incomplete_posting._replace(
-                cost=cost._replace(number_total=number_total),
+            number_total = weight - cost[0] * units[0]
+            new_raw = tuple_new(
+                type(incomplete_posting),
+                (
+                    incomplete_posting[0],
+                    units,
+                    tuple_new(
+                        costspec_type, (cost[0], number_total, *cost[2:]),
+                    ),
+                    *incomplete_posting[3:],
+                ),
             )
         elif missing == _MissingType.PRICE:
-            units = incomplete_posting.units
-            if incomplete_posting.cost is not None:
+            units = incomplete_posting[1]
+            if incomplete_posting[2] is not None:
                 errors.append(
                     InterpolationError(
-                        incomplete_posting.meta or entry.meta,
+                        incomplete_posting[5] or entry[0],
                         'Cannot infer price for postings with units held at cost',
                         None,
                     ),
                 )
                 return [], errors
-            if not isinstance(units, Amount):
+            if type(units) is not Amount:
                 raise TypeError(f'Expected Amount units, got {units!r}')
-            if incomplete_posting.price is None or not isinstance(
-                incomplete_posting.price.currency, str,
-            ):
+            inc_price = incomplete_posting[3]
+            if inc_price is None or type(inc_price[1]) is not str:
                 raise TypeError('Expected price with string currency')
-            if units.number == ZERO:
+            if units[0] == zero:
                 errors.append(
                     InterpolationError(
-                        incomplete_posting.meta or entry.meta,
+                        incomplete_posting[5] or entry[0],
                         f'Amount is zero: "{units}"',
                         None,
                     ),
                 )
                 return [], errors
-            new_price_number = abs(weight / units.number)
-            new_raw = incomplete_posting._replace(
-                price=Amount(new_price_number, incomplete_posting.price.currency),
+            new_price_number = abs(weight / units[0])
+            new_raw = tuple_new(
+                type(incomplete_posting),
+                (
+                    incomplete_posting[0],
+                    units,
+                    incomplete_posting[2],
+                    tuple_new(Amount, (new_price_number, inc_price[1])),
+                    incomplete_posting[4],
+                    incomplete_posting[5],
+                ),
             )
         else:
             raise AssertionError(f'Invalid missing type: {missing}')
 
-        if new_raw is not None:
-            new_meta = dict(new_raw.meta) if new_raw.meta is not None else {}
+        if fast_posting is not None:
+            converted_slots[index] = fast_posting
+        elif new_raw is not None:
+            new_meta = dict(new_raw[5]) if new_raw[5] is not None else {}
             new_meta[interpolate.AUTOMATIC_META] = True
-            new_raw = new_raw._replace(meta=new_meta)
+            new_raw = tuple_new(type(new_raw), (*new_raw[:5], new_meta))
             conv_new = _convert_costspec_to_cost(new_raw, entry, errors)
             converted_slots[index] = conv_new
         else:
@@ -814,9 +1009,10 @@ def _interpolate_group(
         out_postings = [slot for slot in converted_slots if slot is not None]
 
     for posting in out_postings:
-        if posting.cost is None:
+        p_cost = posting[2]
+        if p_cost is None:
             continue
-        if posting.units.number == ZERO:
+        if posting[1][0] == ZERO:
             errors.append(
                 InterpolationError(
                     posting.meta or entry.meta,
@@ -824,49 +1020,16 @@ def _interpolate_group(
                     None,
                 ),
             )
-        if posting.cost.number < ZERO:
+        if p_cost[0] < ZERO:
             errors.append(
                 InterpolationError(
                     posting.meta or entry.meta,
-                    f'Cost is negative: "{posting.cost}"',
+                    f'Cost is negative: "{p_cost}"',
                     None,
                 ),
             )
 
     return out_postings, errors
-
-
-def _fast_plain_tolerances(
-    postings: list[Posting],
-    tol_mult: Decimal,
-    single_cache: dict[tuple[str, int], interpolate.ImmutableDictWithDefault],
-    empty_tol: interpolate.ImmutableDictWithDefault,
-) -> interpolate.ImmutableDictWithDefault | None:
-    if not postings:
-        return empty_tol
-    first_cur = postings[0].units.currency
-    max_expo = 0
-    for p in postings:
-        if p.price is not None or (
-            p.meta is not None and interpolate.AUTOMATIC_META in p.meta
-        ):
-            return None
-        if p.units.currency != first_cur:
-            return None
-        expo = p.units.number.as_tuple().exponent
-        if isinstance(expo, int) and expo < 0 and (max_expo == 0 or expo > max_expo):
-            max_expo = expo
-    if max_expo == 0:
-        return empty_tol
-    key = (first_cur, max_expo)
-    cached = single_cache.get(key)
-    if cached is None:
-        cached = interpolate.ImmutableDictWithDefault(
-            {first_cur: ONE.scaleb(max_expo) * tol_mult},
-            default=ZERO,
-        )
-        single_cache[key] = cached
-    return cached
 
 
 def _posting_needs_balance_tracking(p: AnyPosting) -> bool:
@@ -889,15 +1052,23 @@ def book(
         lambda: default_method,
     )
     tracked_accounts: set[str] | None = None
+    amount_type = Amount
     if initial_balances is None:
         tracked: set[str] = set()
+        needs_tracking = _posting_needs_balance_tracking
         for entry in incomplete_entries:
-            if isinstance(entry, Open) and entry.booking is not None:
-                booking_methods[entry.account] = entry.booking
-            elif isinstance(entry, (RawTransaction, Transaction)):
+            if isinstance(entry, (RawTransaction, Transaction)):
                 for p in entry.postings:
-                    if _posting_needs_balance_tracking(p):
+                    if (
+                        p[2] is None
+                        and p[3] is None
+                        and type(p[1]) is amount_type
+                    ):
+                        continue
+                    if needs_tracking(p):
                         tracked.add(p.account)
+            elif isinstance(entry, Open) and entry.booking is not None:
+                booking_methods[entry.account] = entry.booking
         tracked_accounts = tracked
     else:
         for entry in incomplete_entries:
@@ -919,42 +1090,73 @@ def book(
     tol_mult: Decimal = options_map['tolerance_multiplier']
     single_tol_cache: dict[tuple[str, int], interpolate.ImmutableDictWithDefault] = {}
     empty_tol = interpolate.ImmutableDictWithDefault({}, default=ZERO)
+    expo_cache: dict[int, int] = {}
+    expo_get = expo_cache.get
+    automatic_meta = interpolate.AUTOMATIC_META
+    automatic_tolerances = interpolate.AUTOMATIC_TOLERANCES
+    new_append = new_entries.append
+    tuple_new: Any = tuple.__new__
 
     for entry in incomplete_entries:
         if isinstance(entry, Transaction):
+            postings = entry[7]
             all_plain = True
-            first_cur = entry.postings[0].units.currency if entry.postings else None
-            for p in entry.postings:
-                if (
-                    p.cost is not None
-                    or p.price is not None
-                    or p.units.currency != first_cur
-                ):
-                    all_plain = False
-                    break
+            fast_tol = use_fast_tol
+            max_expo = 0
+            if postings:
+                first_cur: str | None = postings[0][1][1]
+                for p in postings:
+                    units = p[1]
+                    if (
+                        p[2] is not None
+                        or p[3] is not None
+                        or units[1] != first_cur
+                    ):
+                        all_plain = False
+                        break
+                    if fast_tol:
+                        pmeta = p[5]
+                        if pmeta is not None and automatic_meta in pmeta:
+                            fast_tol = False
+                            continue
+                        num = units[0]
+                        num_id = id(num)
+                        expo = expo_get(num_id)
+                        if expo is None:
+                            raw_expo = num.as_tuple().exponent
+                            expo = raw_expo if isinstance(raw_expo, int) else 0
+                            expo_cache[num_id] = expo
+                        if expo < 0 and (max_expo == 0 or expo > max_expo):
+                            max_expo = expo
+            else:
+                first_cur = None
             if all_plain:
-                tolerances_max = (
-                    _fast_plain_tolerances(
-                        entry.postings, tol_mult, single_tol_cache, empty_tol,
-                    )
-                    if use_fast_tol
-                    else None
-                )
-                if tolerances_max is None:
+                if not fast_tol:
                     tolerances_max = interpolate.infer_tolerances(
-                        entry.postings, options_map, mode='max',
+                        postings, options_map, mode='max',
                     )
-                meta = entry.meta.copy()
-                meta[interpolate.AUTOMATIC_TOLERANCES] = tolerances_max
-                booked_txn = entry._replace(meta=meta)
-                if tracked_accounts is None:
-                    for p in booked_txn.postings:
-                        balances[p.account].add_position(p)
+                elif max_expo == 0 or first_cur is None:
+                    tolerances_max = empty_tol
                 else:
-                    for p in booked_txn.postings:
+                    key = (first_cur, max_expo)
+                    tolerances_max = single_tol_cache.get(key)
+                    if tolerances_max is None:
+                        tolerances_max = interpolate.ImmutableDictWithDefault(
+                            {first_cur: ONE.scaleb(max_expo) * tol_mult},
+                            default=ZERO,
+                        )
+                        single_tol_cache[key] = tolerances_max
+                meta = entry[0].copy()
+                meta[automatic_tolerances] = tolerances_max
+                booked_txn = tuple_new(type(entry), (meta, *entry[1:]))
+                if tracked_accounts is None:
+                    for p in postings:
+                        balances[p.account].add_position(p)
+                elif tracked_accounts:
+                    for p in postings:
                         if p.account in tracked_accounts:
                             balances[p.account].add_position(p)
-                new_entries.append(booked_txn)
+                new_append(booked_txn)
                 continue
 
         if isinstance(entry, (Transaction, RawTransaction)):
@@ -974,43 +1176,62 @@ def book(
             else:
                 tolerances_interp = tolerances_max
 
-            repl_postings: list[Posting] = []
-            for currency, group_postings in posting_groups:
+            if len(posting_groups) == 1:
+                currency, group_postings = posting_groups[0]
                 booked_postings, booking_errors = _book_reductions(
                     entry, group_postings, balances, booking_methods,
                 )
                 if booking_errors:
                     errors.extend(booking_errors)
-                    continue
+                    repl_postings: list[Posting] = []
+                else:
+                    repl_postings, interpolation_errors = _interpolate_group(
+                        entry, booked_postings, currency, tolerances_interp,
+                    )
+                    if interpolation_errors:
+                        errors.extend(interpolation_errors)
+            else:
+                repl_postings = []
+                for currency, group_postings in posting_groups:
+                    booked_postings, booking_errors = _book_reductions(
+                        entry, group_postings, balances, booking_methods,
+                    )
+                    if booking_errors:
+                        errors.extend(booking_errors)
+                        continue
 
-                inter_postings, interpolation_errors = _interpolate_group(
-                    entry, booked_postings, currency, tolerances_interp,
-                )
-                if interpolation_errors:
-                    errors.extend(interpolation_errors)
-                repl_postings.extend(inter_postings)
+                    inter_postings, interpolation_errors = _interpolate_group(
+                        entry, booked_postings, currency, tolerances_interp,
+                    )
+                    if interpolation_errors:
+                        errors.extend(interpolation_errors)
+                    repl_postings.extend(inter_postings)
 
-            meta = entry.meta.copy()
-            meta[interpolate.AUTOMATIC_TOLERANCES] = tolerances_max
-            booked_txn = Transaction(
-                meta,
-                entry.date,
-                entry.flag,
-                entry.payee,
-                entry.narration,
-                entry.tags,
-                entry.links,
-                repl_postings,
+            meta = entry[0].copy()
+            meta[automatic_tolerances] = tolerances_max
+            booked_txn = tuple_new(
+                Transaction,
+                (
+                    meta,
+                    entry[1],
+                    entry[2],
+                    entry[3],
+                    entry[4],
+                    entry[5],
+                    entry[6],
+                    repl_postings,
+                ),
             )
             if tracked_accounts is None:
                 for p in repl_postings:
-                    balances[p.account].add_position(p)
-            else:
+                    balances[p[0]].add_position(p)
+            elif tracked_accounts:
                 for p in repl_postings:
-                    if p.account in tracked_accounts:
-                        balances[p.account].add_position(p)
-            new_entries.append(booked_txn)
+                    acct = p[0]
+                    if acct in tracked_accounts:
+                        balances[acct].add_position(p)
+            new_append(booked_txn)
         else:
-            new_entries.append(entry)
+            new_append(entry)
 
     return new_entries, errors

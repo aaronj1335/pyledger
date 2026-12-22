@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from typing import Any
 
 from ..types import (
     Directive,
@@ -17,19 +18,30 @@ def auto_insert_open(
     entries: Sequence[Directive],
     _options_map: Options,
 ) -> tuple[list[Directive], list[LedgerError]]:
-    opened_accounts = {entry.account for entry in entries if isinstance(entry, Open)}
+    raw_entries: Sequence[Any] = entries
+    open_type = Open
+    txn_type = Transaction
+    opened_accounts: set[str] = set()
     first_used: dict[str, Directive] = {}
-    for entry in entries:
-        if isinstance(entry, Transaction):
+    for entry in raw_entries:
+        t = type(entry)
+        if t is txn_type:
+            edate = entry.date
             for posting in entry.postings:
-                if (
-                    posting.account not in first_used
-                    or entry.date < first_used[posting.account].date
-                ):
-                    first_used[posting.account] = entry
+                acct = posting[0]
+                prev = first_used.get(acct)
+                if prev is None or edate < prev.date:
+                    first_used[acct] = entry
+        elif t is open_type:
+            acct = entry.account
+            opened_accounts.add(acct)
+            prev = first_used.get(acct)
+            if prev is None or entry.date < prev.date:
+                first_used[acct] = entry
         elif hasattr(entry, 'account'):
-            acct: str = entry.account  # type: ignore[attr-defined]
-            if acct not in first_used or entry.date < first_used[acct].date:
+            acct = entry.account
+            prev = first_used.get(acct)
+            if prev is None or entry.date < prev.date:
                 first_used[acct] = entry
 
     new_entries: list[Directive] = []
@@ -42,4 +54,4 @@ def auto_insert_open(
         new_entries.extend(entries)
         new_entries.sort(key=entry_sortkey)
         return new_entries, []
-    return list(entries), []
+    return entries if isinstance(entries, list) else list(entries), []

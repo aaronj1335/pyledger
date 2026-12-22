@@ -1,17 +1,14 @@
 import contextlib
-import copy
-import hashlib
 import importlib
 import io
 import os
-import struct
-import textwrap
 import time
 from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import booking, options, parser, printer
+from . import booking, options, parser
+from .gc_pause import without_gc
 from .ops import balance as balance_ops
 from .ops import documents as documents_ops
 from .ops import pad as pad_ops
@@ -72,6 +69,8 @@ PLUGINS_POST: tuple[tuple[str, str | None], ...] = (
     ('pyledger.ops.balance', None),
 )
 
+_EMPTY_MD5 = 'd41d8cd98f00b204e9800998ecf8427e'
+
 
 @contextlib.contextmanager
 def _log_time(
@@ -102,6 +101,8 @@ def combine_plugins(*plugin_modules: Any) -> list[Callable[..., Any]]:
 
 def _log_errors(errors: Sequence[LedgerError], log_errors: Any) -> None:
     if log_errors and errors:
+        from . import printer
+
         if hasattr(log_errors, 'write'):
             printer.print_errors(errors, file=log_errors)
         else:
@@ -127,6 +128,11 @@ def _glob_paths(base_dir: Path, pattern: str) -> list[str]:
 
 
 def compute_input_hash(filenames: Sequence[str]) -> str:
+    if not filenames:
+        return _EMPTY_MD5
+    import hashlib
+    import struct
+
     md5 = hashlib.md5(usedforsecurity=False)
     for filename in sorted(filenames):
         md5.update(filename.encode('utf-8'))
@@ -152,7 +158,7 @@ def aggregate_options_map(
     options_map: Options,
     other_options_maps: Sequence[Options],
 ) -> Options:
-    result = copy.copy(options_map)
+    result = options_map.copy()
     currencies = list(result['operating_currency'])
     for omap in other_options_maps:
         currencies.extend(omap['operating_currency'])
@@ -320,6 +326,7 @@ def run_transformations(
     return entries, errors
 
 
+@without_gc
 def _load(
     sources: list[tuple[str, bool]],
     log_timings: Callable[[str], Any] | None,
@@ -329,7 +336,11 @@ def _load(
 ) -> tuple[list[Directive], list[LedgerError], Options]:
     with _log_time('pyledger.parser', log_timings, indent=1):
         raw_entries, parse_errors, options_map = _parse_recursive(sources, encoding)
-        raw_entries.sort(key=entry_sortkey)
+        parsed_count = len(options_map['include']) + sum(
+            1 for _, is_file in sources if not is_file
+        )
+        if parsed_count > 1:
+            raw_entries.sort(key=entry_sortkey)
 
     with _log_time('pyledger.booking', log_timings, indent=1):
         entries, balance_errors = booking.book(raw_entries, options_map)
@@ -385,6 +396,8 @@ def load_string(
     extra_plugins: Sequence[tuple[str, str | None]] | None = None,
 ) -> tuple[list[Directive], list[LedgerError], Options]:
     if dedent:
+        import textwrap
+
         string = textwrap.dedent(string)
     entries, errors, options_map = _load(
         [(string, False)],
