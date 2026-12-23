@@ -3,7 +3,7 @@ import importlib
 import io
 import os
 import time
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -111,7 +111,26 @@ def _log_errors(errors: Sequence[LedgerError], log_errors: Any) -> None:
             log_errors(error_io.getvalue())
 
 
-def _glob_paths(base_dir: Path, pattern: str) -> list[str]:
+def _lookup_override(
+    filename: str,
+    file_overrides: Mapping[str, str] | None,
+) -> str | None:
+    if file_overrides is None:
+        return None
+    text = file_overrides.get(filename)
+    if text is not None:
+        return text
+    real = os.path.realpath(filename)
+    if real != filename:
+        return file_overrides.get(real)
+    return None
+
+
+def _glob_paths(
+    base_dir: Path,
+    pattern: str,
+    file_overrides: Mapping[str, str] | None = None,
+) -> list[str]:
     pat_path = Path(pattern)
     full = pat_path if pat_path.is_absolute() else base_dir / pat_path
     parts = full.parts
@@ -121,7 +140,10 @@ def _glob_paths(base_dir: Path, pattern: str) -> list[str]:
             split_idx = idx
             break
     if split_idx == len(parts):
-        return [os.path.normpath(str(full))] if full.exists() else []
+        norm_full = os.path.normpath(str(full))
+        if full.exists() or _lookup_override(norm_full, file_overrides) is not None:
+            return [norm_full]
+        return []
     root = Path(*parts[:split_idx]) if split_idx > 0 else Path()
     rel_pattern = str(Path(*parts[split_idx:]))
     return sorted(os.path.normpath(str(p)) for p in root.glob(rel_pattern))
@@ -171,6 +193,7 @@ def aggregate_options_map(
 def _parse_recursive(
     sources: list[tuple[str, bool]],
     encoding: str | None = None,
+    file_overrides: Mapping[str, str] | None = None,
 ) -> tuple[list[RawDirective], list[LedgerError], Options]:
     entries: list[RawDirective] = []
     parse_errors: list[LedgerError] = []
@@ -195,7 +218,13 @@ def _parse_recursive(
                 )
                 continue
             file_path = Path(filename)
-            if not file_path.exists():
+            override_text = _lookup_override(filename, file_overrides)
+            if override_text is not None:
+                filenames_seen.add(filename)
+                src_entries, src_errors, src_options_map = parser.parse_string(
+                    override_text, filename=filename,
+                )
+            elif not file_path.exists():
                 parse_errors.append(
                     LoadError(
                         new_metadata('<load>', 0),
@@ -203,10 +232,11 @@ def _parse_recursive(
                     ),
                 )
                 continue
-            filenames_seen.add(filename)
-            src_entries, src_errors, src_options_map = parser.parse_file(
-                filename, encoding=encoding,
-            )
+            else:
+                filenames_seen.add(filename)
+                src_entries, src_errors, src_options_map = parser.parse_file(
+                    filename, encoding=encoding,
+                )
             cwd = file_path.parent
         else:
             cwd = Path.cwd()
@@ -221,7 +251,7 @@ def _parse_recursive(
             other_options_maps.append(src_options_map)
 
         for include_filename in src_options_map['include']:
-            matched = _glob_paths(cwd, include_filename)
+            matched = _glob_paths(cwd, include_filename, file_overrides)
             if matched:
                 for match_path in matched:
                     mp = Path(match_path)
@@ -333,9 +363,12 @@ def _load(
     extra_validations: Sequence[validation.ValidationFn] | None,
     encoding: str | None,
     extra_plugins: Sequence[tuple[str, str | None]] | None = None,
+    file_overrides: Mapping[str, str] | None = None,
 ) -> tuple[list[Directive], list[LedgerError], Options]:
     with _log_time('pyledger.parser', log_timings, indent=1):
-        raw_entries, parse_errors, options_map = _parse_recursive(sources, encoding)
+        raw_entries, parse_errors, options_map = _parse_recursive(
+            sources, encoding, file_overrides=file_overrides,
+        )
         parsed_count = len(options_map['include']) + sum(
             1 for _, is_file in sources if not is_file
         )
@@ -370,6 +403,7 @@ def load_file(
     extra_validations: Sequence[validation.ValidationFn] | None = None,
     encoding: str | None = None,
     extra_plugins: Sequence[tuple[str, str | None]] | None = None,
+    file_overrides: Mapping[str, str] | None = None,
 ) -> tuple[list[Directive], list[LedgerError], Options]:
     file_path = Path(filename).expanduser()
     if not file_path.is_absolute():
@@ -381,6 +415,7 @@ def load_file(
         extra_validations,
         encoding,
         extra_plugins,
+        file_overrides=file_overrides,
     )
     _log_errors(errors, log_errors)
     return entries, errors, options_map
