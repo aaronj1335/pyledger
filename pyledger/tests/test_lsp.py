@@ -1,3 +1,4 @@
+import datetime
 import io
 import subprocess  # ruff: ignore[suspicious-subprocess-import]
 import sys
@@ -8,11 +9,18 @@ from typing import Any
 from beancount import loader as bc_loader
 from beancount.ops import validation as bc_validation
 
-from ..lsp.analysis import SEMANTIC_TOKEN_TYPES, analyze_ledger, semantic_tokens_full
+from ..lsp.analysis import (
+    SEMANTIC_TOKEN_TYPES,
+    analyze_ledger,
+    complete_at,
+    semantic_tokens_full,
+)
 from ..lsp.protocol import (
+    CompletionItemKind,
     CompletionItemTag,
     DiagnosticSeverity,
     ErrorCodes,
+    LspPosition,
     SymbolKind,
     apply_content_changes,
     lsp_col_to_str,
@@ -1058,3 +1066,391 @@ def test_auto_accounts_plugin_completion_and_definition() -> None:
         })
         assert def_resp is not None
         assert def_resp['result'] is None
+
+
+def test_start_of_line_date_and_directive_completion() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ledger = Path(tmpdir) / 'main.beancount'
+        text = (
+            'option "operating_currency" "USD"\n'
+            '\n'
+            '* Checking\n'
+            '; comment line\n'
+            '2025-12-31 * "Year end"\n'
+            '  Assets:Cash  -10 USD\n'
+            '  Expenses:Food  10 USD\n'
+            '\n'
+            '2026-03-01 * "March"\n'
+            '  Assets:Cash  -5 USD\n'
+            '  Expenses:Food  5 USD\n'
+        )
+        ledger.write_text(text)
+        snapshot = analyze_ledger(str(ledger), encoding='utf-8')
+        fixed_today = datetime.date(2026, 6, 15)
+
+        items = complete_at(
+            text, LspPosition(1, 0), snapshot, 'utf-8', today=fixed_today,
+        )
+        labels = [i['label'] for i in items]
+        assert labels[:4] == [
+            '2026-01-01',
+            '2025-12-30',
+            '2025-12-31',
+            '2026-06-15',
+        ]
+        assert items[0]['kind'] == int(CompletionItemKind.VALUE)
+        assert items[0]['detail'] == 'day after next directive'
+        assert items[1]['detail'] == 'day before next directive'
+        assert items[2]['detail'] == 'same date as next directive'
+        assert items[3]['detail'] == 'today'
+        assert 'option' in labels[4:]
+        assert 'include' in labels[4:]
+        assert items[4]['kind'] == int(CompletionItemKind.KEYWORD)
+        assert items[0]['textEdit'] == {
+            'range': {
+                'start': {'line': 1, 'character': 0},
+                'end': {'line': 1, 'character': 0},
+            },
+            'newText': '2026-01-01',
+        }
+
+        march_items = complete_at(
+            text, LspPosition(7, 0), snapshot, 'utf-8', today=fixed_today,
+        )
+        assert [i['label'] for i in march_items[:4]] == [
+            '2026-03-02',
+            '2026-02-28',
+            '2026-03-01',
+            '2026-06-15',
+        ]
+
+        dedup_items = complete_at(
+            text,
+            LspPosition(7, 0),
+            snapshot,
+            'utf-8',
+            today=datetime.date(2026, 3, 2),
+        )
+        dedup_labels = [i['label'] for i in dedup_items]
+        assert dedup_labels.count('2026-03-02') == 1
+        assert dedup_labels[:3] == ['2026-03-02', '2026-02-28', '2026-03-01']
+
+        eof_items = complete_at(
+            text, LspPosition(11, 0), snapshot, 'utf-8', today=fixed_today,
+        )
+        assert [i['label'] for i in eof_items[:4]] == [
+            '2026-06-15',
+            '2026-03-02',
+            '2026-03-01',
+            '2026-02-28',
+        ]
+
+        empty_items = complete_at(
+            '', LspPosition(0, 0), snapshot, 'utf-8', today=fixed_today,
+        )
+        assert empty_items[0]['label'] == '2026-06-15'
+        assert 'option' in [i['label'] for i in empty_items[1:]]
+
+        assert complete_at(text, LspPosition(2, 0), snapshot, 'utf-8') == []
+        assert complete_at(text, LspPosition(3, 0), snapshot, 'utf-8') == []
+
+        prefix_text = '2026-03\n2026-03-01 * "March"\n'
+        filtered = complete_at(
+            prefix_text, LspPosition(0, 7), snapshot, 'utf-8', today=fixed_today,
+        )
+        assert [i['label'] for i in filtered] == ['2026-03-02', '2026-03-01']
+        assert filtered[0]['textEdit']['range'] == {
+            'start': {'line': 0, 'character': 0},
+            'end': {'line': 0, 'character': 7},
+        }
+
+        kw_text = 'opt\n2026-03-01 * "March"\n'
+        kw_items = complete_at(
+            kw_text, LspPosition(0, 3), snapshot, 'utf-8', today=fixed_today,
+        )
+        assert kw_items[0]['label'] == 'option'
+
+        inc_items = complete_at(
+            'inc\n2026-03-01 * "March"\n',
+            LspPosition(0, 3),
+            snapshot,
+            'utf-8',
+            today=fixed_today,
+        )
+        assert [i['label'] for i in inc_items] == ['include']
+
+        replace_text = '2026-03-01 * "March"\n2026-03-05 * "Later"\n'
+        replace_items = complete_at(
+            replace_text, LspPosition(0, 4), snapshot, 'utf-8', today=fixed_today,
+        )
+        assert replace_items[0]['label'] == '2026-03-06'
+        assert replace_items[0]['textEdit']['range'] == {
+            'start': {'line': 0, 'character': 0},
+            'end': {'line': 0, 'character': 10},
+        }
+
+
+def test_post_date_directive_completion() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ledger = Path(tmpdir) / 'main.beancount'
+        text = (
+            '2026-01-01 open Assets:Cash USD\n'
+            '2026-01-02 \n'
+            '2026-01-03 b\n'
+            '2026-01-04 *\n'
+            '2026-01-05 open Assets:Cash\n'
+            '2026-01-06  ; todo\n'
+            '2026-01-07 * "Trip" #trip-2026 \n'
+        )
+        ledger.write_text(text)
+        snapshot = analyze_ledger(str(ledger), encoding='utf-8')
+
+        items = complete_at(text, LspPosition(1, 11), snapshot, 'utf-8')
+        labels = [i['label'] for i in items]
+        assert labels[:3] == ['*', 'balance', '!']
+        assert 'open' in labels
+        assert 'close' in labels
+        assert 'price' in labels
+        assert 'pad' in labels
+        assert 'txn' in labels
+        assert items[0]['textEdit'] == {
+            'range': {
+                'start': {'line': 1, 'character': 11},
+                'end': {'line': 1, 'character': 11},
+            },
+            'newText': '*',
+        }
+
+        bal_prefix = complete_at(text, LspPosition(2, 12), snapshot, 'utf-8')
+        assert [i['label'] for i in bal_prefix] == ['balance']
+        assert bal_prefix[0]['textEdit']['range'] == {
+            'start': {'line': 2, 'character': 11},
+            'end': {'line': 2, 'character': 12},
+        }
+
+        star_prefix = complete_at(text, LspPosition(3, 12), snapshot, 'utf-8')
+        assert [i['label'] for i in star_prefix] == ['*']
+
+        mid_replace = complete_at(text, LspPosition(4, 13), snapshot, 'utf-8')
+        assert mid_replace[0]['label'] == 'open'
+        assert mid_replace[0]['textEdit']['range'] == {
+            'start': {'line': 4, 'character': 11},
+            'end': {'line': 4, 'character': 15},
+        }
+
+        before_comment = complete_at(text, LspPosition(5, 11), snapshot, 'utf-8')
+        assert before_comment[0]['label'] == '*'
+        assert before_comment[0]['textEdit']['range'] == {
+            'start': {'line': 5, 'character': 11},
+            'end': {'line': 5, 'character': 11},
+        }
+
+        assert complete_at(text, LspPosition(6, 31), snapshot, 'utf-8') == []
+
+
+def test_balance_assertion_account_and_currency_completion() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ledger = Path(tmpdir) / 'main.beancount'
+        text = (
+            'option "operating_currency" "USD"\n'
+            '2020-01-01 open Assets:Apple:Savings USD\n'
+            '2020-01-01 open Assets:USAA:Checking USD\n'
+            '2020-01-01 open Assets:Vanguard:Plan529:VE32 VE32\n'
+            '2020-01-01 open Assets:Vanguard:VFIFX VFIFX\n'
+            '2020-01-01 open Assets:OldBank USD\n'
+            '2022-01-01 close Assets:OldBank\n'
+            '2020-01-01 open Liabilities:Robinhood:GoldCard USD\n'
+            '2020-01-01 open Equity:Opening USD\n'
+            '2020-01-01 open Expenses:Food USD\n'
+            '2020-01-01 open Income:Google:Salary USD\n'
+            '\n'
+            '2026-11-01 balance \n'
+            '2026-10-30 balance Assets:Apple:Savings 10 USD\n'
+            '* October statement\n'
+            '\n'
+            '2026-10-28 * "Payroll"\n'
+            '  is_payroll: 1\n'
+            '  Income:Google:Salary  -1000.00 USD\n'
+            '  Expenses:Food           100.00 USD\n'
+            '  Assets:USAA:Checking    900.00 USD\n'
+            '\n'
+            '2026-02-01 balance \n'
+            '2026-01-31 * "Vending machine"\n'
+            '  Liabilities:Robinhood:GoldCard  -5.10 USD\n'
+            '  Expenses:Food                    5.10 USD\n'
+            '\n'
+            '2026-01-15 balance \n'
+            '2026-01-14 * "Pay card"\n'
+            '  Liabilities:Robinhood:GoldCard  500.00 USD\n'
+            '  Assets:Vanguard:VFIFX           -500.00 USD\n'
+            '\n'
+            '2026-01-10 balance Assets:Vanguard:VFIFX 10.5 \n'
+            '2026-01-10 balance Assets:Vanguard:Plan529:VE32 \n'
+            '2026-01-10 balance Assets:Vanguard:Plan529:VE32 100.0 \n'
+            '2026-01-10 price VFIFX 127.64 \n'
+            '2026-01-10 pad Assets:USAA:Checking \n'
+            '2026-01-11 * "Buy VFIFX"\n'
+            '  Assets:Vanguard:Plan529:VE32 \n'
+            '  Assets:Vanguard:VFIFX  10 VFIFX {127.64 \n'
+            '  Assets:Vanguard:VFIFX  10 \n'
+            '\n'
+            '2026-01-01 balance \n'
+        )
+        ledger.write_text(text)
+        snapshot = analyze_ledger(str(ledger), encoding='utf-8')
+
+        usaa_items = complete_at(text, LspPosition(12, 19), snapshot, 'utf-8')
+        usaa_labels = [i['label'] for i in usaa_items]
+        assert usaa_labels[:4] == [
+            'Assets:USAA:Checking',
+            'Assets:Apple:Savings',
+            'Assets:Vanguard:Plan529:VE32',
+            'Assets:Vanguard:VFIFX',
+        ]
+        assert usaa_labels[4] == 'Liabilities:Robinhood:GoldCard'
+        assert usaa_labels[-1] == 'Assets:OldBank'
+
+        card_items = complete_at(text, LspPosition(22, 19), snapshot, 'utf-8')
+        card_labels = [i['label'] for i in card_items]
+        assert card_labels[0] == 'Liabilities:Robinhood:GoldCard'
+        assert card_labels[1:5] == [
+            'Assets:Apple:Savings',
+            'Assets:USAA:Checking',
+            'Assets:Vanguard:Plan529:VE32',
+            'Assets:Vanguard:VFIFX',
+        ]
+
+        mixed_items = complete_at(text, LspPosition(27, 19), snapshot, 'utf-8')
+        mixed_labels = [i['label'] for i in mixed_items]
+        assert mixed_labels[:2] == [
+            'Assets:Vanguard:VFIFX',
+            'Liabilities:Robinhood:GoldCard',
+        ]
+
+        bal_curr = complete_at(text, LspPosition(32, 46), snapshot, 'utf-8')
+        assert [i['label'] for i in bal_curr[:2]] == ['VFIFX', 'USD']
+
+        assert complete_at(text, LspPosition(33, 48), snapshot, 'utf-8') == []
+
+        ve32_curr = complete_at(text, LspPosition(34, 54), snapshot, 'utf-8')
+        assert [i['label'] for i in ve32_curr[:2]] == ['VE32', 'USD']
+
+        price_curr = complete_at(text, LspPosition(35, 30), snapshot, 'utf-8')
+        assert price_curr[0]['label'] == 'USD'
+
+        pad_src = complete_at(text, LspPosition(36, 36), snapshot, 'utf-8')
+        assert pad_src[0]['label'] == 'Equity:Opening'
+
+        assert complete_at(text, LspPosition(38, 31), snapshot, 'utf-8') == []
+
+        cost_curr = complete_at(text, LspPosition(39, 42), snapshot, 'utf-8')
+        assert cost_curr[0]['label'] == 'USD'
+
+        units_curr = complete_at(text, LspPosition(40, 28), snapshot, 'utf-8')
+        assert [i['label'] for i in units_curr[:2]] == ['VFIFX', 'USD']
+
+        tail_items = complete_at(text, LspPosition(42, 19), snapshot, 'utf-8')
+        tail_labels = [i['label'] for i in tail_items]
+        assert tail_labels[:4] == [
+            'Assets:Apple:Savings',
+            'Assets:USAA:Checking',
+            'Assets:Vanguard:Plan529:VE32',
+            'Assets:Vanguard:VFIFX',
+        ]
+
+
+def test_smart_completion_server_flow_and_custom_roots() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        base = Path(tmpdir)
+        ledger = base / 'main.beancount'
+        initial = (
+            'option "operating_currency" "EUR"\n'
+            'option "name_assets" "Actifs"\n'
+            'option "name_liabilities" "Passifs"\n'
+            'option "name_equity" "Capitaux"\n'
+            '2020-01-01 open Actifs:Banque EUR\n'
+            '2020-01-01 open Actifs:Livret EUR\n'
+            '2020-01-01 open Expenses:Repas EUR\n'
+            '\n'
+            '2026-08-31 * "Boulangerie"\n'
+            '  Expenses:Repas   5.00 EUR\n'
+            '  Actifs:Livret   -5.00 EUR\n'
+        )
+        ledger.write_text(initial)
+        uri = path_to_uri(ledger)
+        server, _notes, init_res = _init_server(
+            base, ledger, position_encodings=['utf-8'],
+        )
+        triggers = init_res['capabilities']['completionProvider']['triggerCharacters']
+        assert ' ' in triggers
+
+        server.handle_message({
+            'jsonrpc': '2.0',
+            'method': 'textDocument/didOpen',
+            'params': {
+                'textDocument': {
+                    'uri': uri,
+                    'languageId': 'beancount',
+                    'version': 1,
+                    'text': initial,
+                },
+            },
+        })
+
+        def complete(req_id: int, line: int, character: int) -> list[dict[str, Any]]:
+            resp = server.handle_message({
+                'jsonrpc': '2.0',
+                'id': req_id,
+                'method': 'textDocument/completion',
+                'params': {
+                    'textDocument': {'uri': uri},
+                    'position': {'line': line, 'character': character},
+                },
+            })
+            assert resp is not None
+            return list(resp['result']['items'])
+
+        step1 = complete(50, 7, 0)
+        assert [i['label'] for i in step1[:3]] == [
+            '2026-09-01',
+            '2026-08-30',
+            '2026-08-31',
+        ]
+
+        server.handle_message({
+            'jsonrpc': '2.0',
+            'method': 'textDocument/didChange',
+            'params': {
+                'textDocument': {'uri': uri, 'version': 2},
+                'contentChanges': [
+                    {
+                        'range': {
+                            'start': {'line': 7, 'character': 0},
+                            'end': {'line': 7, 'character': 0},
+                        },
+                        'text': '2026-09-01 ',
+                    },
+                ],
+            },
+        })
+        step2 = complete(51, 7, 11)
+        assert [i['label'] for i in step2[:2]] == ['*', 'balance']
+
+        server.handle_message({
+            'jsonrpc': '2.0',
+            'method': 'textDocument/didChange',
+            'params': {
+                'textDocument': {'uri': uri, 'version': 3},
+                'contentChanges': [
+                    {
+                        'range': {
+                            'start': {'line': 7, 'character': 11},
+                            'end': {'line': 7, 'character': 11},
+                        },
+                        'text': 'balance ',
+                    },
+                ],
+            },
+        })
+        step3 = complete(52, 7, 19)
+        assert [i['label'] for i in step3[:2]] == ['Actifs:Livret', 'Actifs:Banque']
