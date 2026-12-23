@@ -13,7 +13,7 @@ class MISSING:
     pass
 
 
-def D(strord: Decimal | str | float | None = None) -> Decimal:  # ruff: ignore[invalid-function-name]
+def D(strord: Decimal | str | float | None = None) -> Decimal:  # ruff: ignore[non-lowercase-function-name]
     if strord is None or strord == '':  # ruff: ignore[compare-to-empty-string]
         return ZERO
     if isinstance(strord, Decimal):

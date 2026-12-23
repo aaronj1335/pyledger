@@ -67,8 +67,8 @@ class _ContextBase:
     def update_raw_parts(
         self,
         integer_digits: int,
-        fractional_digits: int,  # ruff: ignore[unused-method-argument]
-        count: int = 1,  # ruff: ignore[unused-method-argument]
+        fractional_digits: int,  # ruff: ignore[unused-method-parameter]
+        count: int = 1,  # ruff: ignore[unused-method-parameter]
     ) -> None:
         self.integer_max = max(self.integer_max, integer_digits)
 
@@ -122,7 +122,7 @@ class _FixedPrecisionContext(_ContextBase):
         self.fractional_digits = fractional_digits
 
     def get_fractional(
-        self, precision: Precision,  # ruff: ignore[unused-method-argument]
+        self, precision: Precision,  # ruff: ignore[unused-method-parameter]
     ) -> int | None:
         return self.fractional_digits
 
