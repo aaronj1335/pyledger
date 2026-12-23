@@ -12,6 +12,7 @@ dependencies = []
 
 [project.scripts]
 bean-check = 'pyledger.check:cli'
+beancount-lsp = 'pyledger.lsp:cli'
 
 [dependency-groups]
 dev = [
