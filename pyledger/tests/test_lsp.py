@@ -1,5 +1,6 @@
 import datetime
 import io
+import string
 import subprocess  # ruff: ignore[suspicious-subprocess-import]
 import sys
 import tempfile
@@ -1383,6 +1384,9 @@ def test_smart_completion_server_flow_and_custom_roots() -> None:
         )
         triggers = init_res['capabilities']['completionProvider']['triggerCharacters']
         assert ' ' in triggers
+        assert '-' in triggers
+        for digit in string.digits:
+            assert digit in triggers
 
         server.handle_message({
             'jsonrpc': '2.0',

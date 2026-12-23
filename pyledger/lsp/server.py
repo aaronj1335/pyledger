@@ -325,7 +325,10 @@ class LanguageServer:
                     'save': {'includeText': True},
                 },
                 'completionProvider': {
-                    'triggerCharacters': [':', '#', '^', ' '],
+                    'triggerCharacters': [
+                        ':', '#', '^', ' ', '-',
+                        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+                    ],
                 },
                 'definitionProvider': True,
                 'documentSymbolProvider': True,
