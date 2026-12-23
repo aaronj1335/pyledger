@@ -1,7 +1,7 @@
 import datetime
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -63,6 +63,33 @@ _BOOL_OR_NULL = frozenset({'TRUE', 'FALSE', 'NULL'})
 _IGNORED_COL0_COMMENT = frozenset(':#;!&%?')
 _POSTING_FLAGS = frozenset('*!&#?%')
 
+_TOP_LEVEL_DIRECTIVES: tuple[tuple[str, str], ...] = (
+    ('option', 'ledger option'),
+    ('include', 'include file'),
+    ('plugin', 'enable plugin'),
+    ('pushtag', 'push tag onto stack'),
+    ('poptag', 'pop tag from stack'),
+    ('pushmeta', 'push metadata onto stack'),
+    ('popmeta', 'pop metadata from stack'),
+)
+
+_DATED_DIRECTIVES: tuple[tuple[str, str], ...] = (
+    ('*', 'transaction'),
+    ('balance', 'balance assertion'),
+    ('!', 'incomplete transaction'),
+    ('open', 'open account'),
+    ('close', 'close account'),
+    ('price', 'commodity price'),
+    ('pad', 'pad account'),
+    ('note', 'account note'),
+    ('document', 'document directive'),
+    ('commodity', 'declare commodity'),
+    ('event', 'event directive'),
+    ('query', 'named query'),
+    ('custom', 'custom directive'),
+    ('txn', 'transaction'),
+)
+
 _CURRENCY_WORD_RE = re.compile(r"^[A-Z][A-Z0-9'._\-]*[A-Z0-9]$")
 _PUSHTAG_RE = re.compile(r'^pushtag[ \t]+#([A-Za-z0-9\-_/.]+)')
 _INCLUDE_RE = re.compile(r'^include[ \t]+"([^"]+)"')
@@ -70,13 +97,27 @@ _DOCUMENT_PATH_RE = re.compile(
     r'^\d{4}[-/]\d{2}[-/]\d{2}[ \t]+document[ \t]+\S+[ \t]+"([^"]+)"',
 )
 _METADATA_LINE_RE = re.compile(r'^[ \t]+[a-z][a-zA-Z0-9\-_]+:(?:[ \t]|$)')
+_DIRECTIVE_DATE_RE = re.compile(r'^(\d{4})[-/](\d{2})[-/](\d{2})[ \t]+\S')
 _DATE_LINE_RE = re.compile(r'^(\d{4}[-/]\d{2}[-/]\d{2})[ \t]+(.*)$')
-_POSTING_FLAG_RE = re.compile(r'^[ \t]+(?:[*!&#?%][ \t]+)?')
-_AMOUNT_CURRENCY_RE = re.compile(
-    r'(?:\d[\d,]*(?:\.\d*)?|\))[ \t]+([A-Z/][A-Z0-9\'._\-]*)?$',
+_TXN_HEADER_RE = re.compile(
+    r'^\d{4}[-/]\d{2}[-/]\d{2}[ \t]+(?:txn|[*!&#?%A-Z])(?:[ \t]|$)',
 )
+_POSTING_FLAG_RE = re.compile(r'^[ \t]+(?:[*!&#?%][ \t]+)?')
+_POSTING_ACCOUNT_RE = re.compile(
+    r'^[ \t]+(?:[*!&#?%][ \t]+)?'
+    r'((?:[A-Z]|[^\x00-\x7f])(?:[A-Za-z0-9\-]|[^\x00-\x7f])*'
+    r'(?::(?:[A-Z0-9]|[^\x00-\x7f])(?:[A-Za-z0-9\-]|[^\x00-\x7f])*)+)'
+    r'(?:[ \t]|$)',
+)
+_AMOUNT_CURRENCY_RE = re.compile(
+    r'(?:(?:^|[ \t({@*/+])[-+]?\d[\d,]*(?:\.\d*)?|\))[ \t]+'
+    r'([A-Z/][A-Z0-9\'._\-]*)?$',
+)
+_BALANCE_ACCOUNT_RE = re.compile(r'^balance[ \t]+(\S*)$')
+_BALANCE_LINE_RE = re.compile(r'^balance[ \t]+(\S+)[ \t]+')
+_PRICE_LINE_RE = re.compile(r'^price[ \t]+\S+[ \t]+')
 _SINGLE_ACCOUNT_DIRECTIVE_RE = re.compile(
-    r'^(?:open|close|balance|note|document)[ \t]+(\S*)$',
+    r'^(?:open|close|note|document)[ \t]+(\S*)$',
 )
 _PAD_FIRST_RE = re.compile(r'^pad[ \t]+(\S*)$')
 _PAD_SECOND_RE = re.compile(r'^pad[ \t]+\S+[ \t]+(\S*)$')
@@ -142,6 +183,10 @@ class LedgerSnapshot(NamedTuple):
     pushtags: dict[str, tuple[DefinitionTarget, ...]]
     diagnostics_by_file: dict[str, tuple[dict[str, Any], ...]]
     errors: tuple[LedgerError, ...]
+    operating_currencies: tuple[str, ...] = ()
+    name_assets: str = 'Assets'
+    name_liabilities: str = 'Liabilities'
+    name_equity: str = 'Equity'
 
 
 def _is_synthetic_filename(filename: object) -> bool:
@@ -381,6 +426,12 @@ def analyze_ledger(
         pushtags={k: tuple(v) for k, v in pushtags_lists.items()},
         diagnostics_by_file={k: tuple(v) for k, v in grouped_diags.items()},
         errors=tuple(errors),
+        operating_currencies=tuple(
+            str(c) for c in options_map.get('operating_currency', ())
+        ),
+        name_assets=str(options_map.get('name_assets', 'Assets')),
+        name_liabilities=str(options_map.get('name_liabilities', 'Liabilities')),
+        name_equity=str(options_map.get('name_equity', 'Equity')),
     )
 
 
@@ -471,6 +522,212 @@ def _account_detail(info: AccountInfo) -> str:
     return ' | '.join(parts)
 
 
+def _split_lines(text: str) -> list[str]:
+    if not text:
+        return ['']
+    lines = text.splitlines()
+    if text.endswith(('\n', '\r')):
+        lines.append('')
+    return lines
+
+
+def _is_start_token_char(ch: str) -> bool:
+    return ch.isalnum() or ch in {'-', '/'}
+
+
+def _is_directive_token_char(ch: str) -> bool:
+    return ch.isalnum() or ch in _POSTING_FLAGS
+
+
+def _unique_ordered(values: Sequence[str]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for val in values:
+        if val not in seen:
+            seen.add(val)
+            result.append(val)
+    return tuple(result)
+
+
+def _parse_directive_date(line: str) -> datetime.date | None:
+    match = _DIRECTIVE_DATE_RE.match(line)
+    if match is None:
+        return None
+    try:
+        return datetime.date(
+            int(match.group(1)),
+            int(match.group(2)),
+            int(match.group(3)),
+        )
+    except ValueError:
+        return None
+
+
+def _next_directive_date(
+    lines: Sequence[str],
+    line_idx: int,
+) -> datetime.date | None:
+    for line in lines[line_idx + 1:]:
+        parsed = _parse_directive_date(line)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _prev_directive_date(
+    lines: Sequence[str],
+    line_idx: int,
+) -> datetime.date | None:
+    for idx in range(line_idx - 1, -1, -1):
+        parsed = _parse_directive_date(lines[idx])
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _date_candidates(
+    lines: Sequence[str],
+    line_idx: int,
+    today: datetime.date | None,
+) -> tuple[tuple[str, str], ...]:
+    one_day = datetime.timedelta(days=1)
+    current_today = today if today is not None else datetime.date.today()
+    raw: list[tuple[str, str]] = []
+
+    next_date = _next_directive_date(lines, line_idx)
+    if next_date is not None:
+        if next_date < datetime.date.max:
+            raw.append(((next_date + one_day).isoformat(), 'day after next directive'))
+        if next_date > datetime.date.min:
+            raw.append(((next_date - one_day).isoformat(), 'day before next directive'))
+        raw.extend((
+            (next_date.isoformat(), 'same date as next directive'),
+            (current_today.isoformat(), 'today'),
+        ))
+    else:
+        raw.append((current_today.isoformat(), 'today'))
+        prev_date = _prev_directive_date(lines, line_idx)
+        if prev_date is not None:
+            if prev_date < datetime.date.max:
+                after_prev = (prev_date + one_day).isoformat()
+                raw.append((after_prev, 'day after previous directive'))
+            raw.append((prev_date.isoformat(), 'same date as previous directive'))
+            if prev_date > datetime.date.min:
+                before_prev = (prev_date - one_day).isoformat()
+                raw.append((before_prev, 'day before previous directive'))
+
+    seen: set[str] = set()
+    result: list[tuple[str, str]] = []
+    for date_str, detail in raw:
+        if date_str not in seen:
+            seen.add(date_str)
+            result.append((date_str, detail))
+    return tuple(result)
+
+
+def _first_txn_postings_below(
+    lines: Sequence[str],
+    line_idx: int,
+) -> tuple[str, ...]:
+    n = len(lines)
+    for idx in range(line_idx + 1, n):
+        if _TXN_HEADER_RE.match(lines[idx]) is None:
+            continue
+        found: list[str] = []
+        seen: set[str] = set()
+        for body_idx in range(idx + 1, n):
+            body_line = lines[body_idx]
+            if not body_line or body_line[0] not in {' ', '\t'}:
+                break
+            if _METADATA_LINE_RE.match(body_line) is not None:
+                continue
+            posting_match = _POSTING_ACCOUNT_RE.match(body_line)
+            if posting_match is not None:
+                acct = posting_match.group(1)
+                if acct not in seen:
+                    seen.add(acct)
+                    found.append(acct)
+        return tuple(found)
+    return ()
+
+
+def _balance_account_priority_fn(
+    lines: Sequence[str],
+    line_idx: int,
+    snapshot: LedgerSnapshot,
+) -> Callable[[str], tuple[int, int]]:
+    assets_prefix = f'{snapshot.name_assets}:'
+    liabilities_prefix = f'{snapshot.name_liabilities}:'
+    postings = _first_txn_postings_below(lines, line_idx)
+    txn_assets = {
+        acct: idx
+        for idx, acct in enumerate(
+            a for a in postings if a.startswith(assets_prefix)
+        )
+    }
+    txn_liabilities = {
+        acct: idx
+        for idx, acct in enumerate(
+            a for a in postings if a.startswith(liabilities_prefix)
+        )
+    }
+
+    def priority(acct: str) -> tuple[int, int]:
+        if acct in txn_assets:
+            return (0, txn_assets[acct])
+        if acct in txn_liabilities:
+            return (1, txn_liabilities[acct])
+        if acct.startswith(assets_prefix):
+            return (2, 0)
+        if acct.startswith(liabilities_prefix):
+            return (3, 0)
+        return (4, 0)
+
+    return priority
+
+
+def _pad_target_priority_fn(
+    snapshot: LedgerSnapshot,
+) -> Callable[[str], tuple[int, int]]:
+    assets_prefix = f'{snapshot.name_assets}:'
+    liabilities_prefix = f'{snapshot.name_liabilities}:'
+
+    def priority(acct: str) -> tuple[int, int]:
+        if acct.startswith(assets_prefix):
+            return (0, 0)
+        if acct.startswith(liabilities_prefix):
+            return (1, 0)
+        return (2, 0)
+
+    return priority
+
+
+def _pad_source_priority_fn(
+    snapshot: LedgerSnapshot,
+) -> Callable[[str], tuple[int, int]]:
+    equity_prefix = f'{snapshot.name_equity}:'
+
+    def priority(acct: str) -> tuple[int, int]:
+        return (0, 0) if acct.startswith(equity_prefix) else (1, 0)
+
+    return priority
+
+
+def _posting_preferred_currencies(
+    rest: str,
+    accounts: Mapping[str, AccountInfo],
+    snapshot: LedgerSnapshot,
+) -> tuple[str, ...]:
+    if '{' in rest or '@' in rest:
+        return snapshot.operating_currencies
+    parts = rest.split(None, 1)
+    if not parts:
+        return snapshot.operating_currencies
+    info = accounts.get(parts[0])
+    acct_currencies = info.currencies if info is not None else ()
+    return _unique_ordered((*acct_currencies, *snapshot.operating_currencies))
+
+
 def _complete_accounts(
     prefix: str,
     line_text: str,
@@ -479,28 +736,32 @@ def _complete_accounts(
     replace_end: int,
     accounts: Mapping[str, AccountInfo],
     encoding: PositionEncoding,
+    priority_fn: Callable[[str], tuple[int, int]] | None = None,
 ) -> list[dict[str, Any]]:
     edit_range = LspRange(
         LspPosition(line_idx, str_col_to_lsp(line_text, replace_start, encoding)),
         LspPosition(line_idx, str_col_to_lsp(line_text, replace_end, encoding)),
     ).to_dict()
 
-    ranked: list[tuple[int, int, str, AccountInfo]] = []
+    ranked: list[tuple[int, int, int, int, str, AccountInfo]] = []
     for acct, info in accounts.items():
         rank = _match_rank(prefix, acct)
         if rank is None:
             continue
         is_closed = 1 if info.close_date is not None else 0
-        ranked.append((is_closed, rank, acct, info))
+        prio_tier, prio_idx = (
+            priority_fn(acct) if priority_fn is not None else (0, 0)
+        )
+        ranked.append((is_closed, rank, prio_tier, prio_idx, acct, info))
 
-    ranked.sort(key=lambda row: (row[0], row[1], row[2]))
+    ranked.sort(key=lambda row: (row[0], row[1], row[2], row[3], row[4]))
 
     items: list[dict[str, Any]] = []
-    for is_closed, rank, acct, info in ranked:
+    for is_closed, rank, prio_tier, prio_idx, acct, info in ranked:
         item: dict[str, Any] = {
             'label': acct,
             'kind': int(CompletionItemKind.CLASS),
-            'sortText': f'{is_closed}_{rank}_{acct}',
+            'sortText': f'{is_closed}_{rank}_{prio_tier}_{prio_idx:04d}_{acct}',
             'filterText': acct,
             'textEdit': {'range': edit_range, 'newText': acct},
         }
@@ -523,29 +784,68 @@ def _complete_simple(
     kind: CompletionItemKind,
     encoding: PositionEncoding,
     text_prefix: str = '',
+    preferred: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     edit_range = LspRange(
         LspPosition(line_idx, str_col_to_lsp(line_text, replace_start, encoding)),
         LspPosition(line_idx, str_col_to_lsp(line_text, replace_end, encoding)),
     ).to_dict()
 
-    ranked: list[tuple[int, str]] = []
+    pref_index = {cand: idx for idx, cand in enumerate(preferred)}
+    ranked: list[tuple[int, int, int, str]] = []
     for cand in candidates:
         rank = _match_rank(prefix, cand)
         if rank is not None:
-            ranked.append((rank, cand))
+            tier = 0 if cand in pref_index else 1
+            ranked.append((rank, tier, pref_index.get(cand, 0), cand))
     ranked.sort()
 
     items: list[dict[str, Any]] = []
-    for rank, cand in ranked:
+    for rank, tier, sub_idx, cand in ranked:
         full_text = f'{text_prefix}{cand}'
         items.append({
             'label': full_text,
             'kind': int(kind),
-            'sortText': f'{rank}_{cand}',
+            'sortText': f'{rank}_{tier}_{sub_idx:04d}_{cand}',
             'filterText': full_text,
             'textEdit': {'range': edit_range, 'newText': full_text},
         })
+    return items
+
+
+def _complete_ordered_entries(
+    prefix: str,
+    entries: Sequence[tuple[int, str, str, CompletionItemKind]],
+    line_text: str,
+    line_idx: int,
+    replace_start: int,
+    replace_end: int,
+    encoding: PositionEncoding,
+) -> list[dict[str, Any]]:
+    edit_range = LspRange(
+        LspPosition(line_idx, str_col_to_lsp(line_text, replace_start, encoding)),
+        LspPosition(line_idx, str_col_to_lsp(line_text, replace_end, encoding)),
+    ).to_dict()
+
+    ranked: list[tuple[int, int, int, str, str, CompletionItemKind]] = []
+    for idx, (group, label, detail, kind) in enumerate(entries):
+        rank = _match_rank(prefix, label)
+        if rank is not None:
+            ranked.append((rank, group, idx, label, detail, kind))
+    ranked.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
+
+    items: list[dict[str, Any]] = []
+    for rank, group, idx, label, detail, kind in ranked:
+        item: dict[str, Any] = {
+            'label': label,
+            'kind': int(kind),
+            'sortText': f'{rank}_{group}_{idx:02d}_{label}',
+            'filterText': label,
+            'textEdit': {'range': edit_range, 'newText': label},
+        }
+        if detail:
+            item['detail'] = detail
+        items.append(item)
     return items
 
 
@@ -563,8 +863,9 @@ def complete_at(
     snapshot: LedgerSnapshot,
     encoding: PositionEncoding = 'utf-8',
     fallback_accounts: Mapping[str, AccountInfo] | None = None,
+    today: datetime.date | None = None,
 ) -> list[dict[str, Any]]:
-    lines = text.splitlines()
+    lines = _split_lines(text)
     if position.line < 0 or position.line >= len(lines):
         return []
     line_text = lines[position.line]
@@ -595,17 +896,41 @@ def complete_at(
             curr_prefix = curr_match.group(1) or ''
             curr_start = col - len(curr_prefix)
             curr_end = _scan_end(line_text, col, _is_currency_char)
+            preferred = _posting_preferred_currencies(rest, accounts, snapshot)
             return _complete_simple(
                 curr_prefix,
-                snapshot.currencies,
+                snapshot.currencies | frozenset(preferred),
                 line_text,
                 position.line,
                 curr_start,
                 curr_end,
                 CompletionItemKind.UNIT,
                 encoding,
+                preferred=preferred,
             )
         return []
+
+    if ' ' not in prefix_line and '\t' not in prefix_line:
+        replace_end = _scan_end(line_text, col, _is_start_token_char)
+        start_entries = [
+            *(
+                (0, date_str, detail, CompletionItemKind.VALUE)
+                for date_str, detail in _date_candidates(lines, position.line, today)
+            ),
+            *(
+                (1, kw, detail, CompletionItemKind.KEYWORD)
+                for kw, detail in _TOP_LEVEL_DIRECTIVES
+            ),
+        ]
+        return _complete_ordered_entries(
+            prefix_line,
+            start_entries,
+            line_text,
+            position.line,
+            0,
+            replace_end,
+            encoding,
+        )
 
     if _TAG_OR_LINK_LINE_RE.match(prefix_line) is not None:
         tag_match = _TAG_PREFIX_RE.search(prefix_line)
@@ -646,22 +971,64 @@ def complete_at(
         return []
     after_date = date_match.group(2)
 
-    for acct_re in (_SINGLE_ACCOUNT_DIRECTIVE_RE, _PAD_FIRST_RE, _PAD_SECOND_RE):
+    if ' ' not in after_date and '\t' not in after_date:
+        replace_start = col - len(after_date)
+        replace_end = _scan_end(line_text, col, _is_directive_token_char)
+        directive_entries = [
+            (0, kw, detail, CompletionItemKind.KEYWORD)
+            for kw, detail in _DATED_DIRECTIVES
+        ]
+        return _complete_ordered_entries(
+            after_date,
+            directive_entries,
+            line_text,
+            position.line,
+            replace_start,
+            replace_end,
+            encoding,
+        )
+
+    bal_acct_match = _BALANCE_ACCOUNT_RE.match(after_date)
+    if bal_acct_match is not None:
+        acct_prefix = bal_acct_match.group(1)
+        acct_start = col - len(acct_prefix)
+        acct_end = _scan_end(line_text, col, _is_account_char)
+        return _complete_accounts(
+            acct_prefix,
+            line_text,
+            position.line,
+            acct_start,
+            acct_end,
+            accounts,
+            encoding,
+            priority_fn=_balance_account_priority_fn(lines, position.line, snapshot),
+        )
+
+    for acct_re, prio_fn in (
+        (_SINGLE_ACCOUNT_DIRECTIVE_RE, None),
+        (_PAD_FIRST_RE, _pad_target_priority_fn(snapshot)),
+        (_PAD_SECOND_RE, _pad_source_priority_fn(snapshot)),
+    ):
         acct_match = acct_re.match(after_date)
         if acct_match is not None:
             acct_prefix = acct_match.group(1)
             acct_start = col - len(acct_prefix)
             acct_end = _scan_end(line_text, col, _is_account_char)
             return _complete_accounts(
-                acct_prefix, line_text, position.line, acct_start, acct_end,
-                accounts, encoding,
+                acct_prefix,
+                line_text,
+                position.line,
+                acct_start,
+                acct_end,
+                accounts,
+                encoding,
+                priority_fn=prio_fn,
             )
 
-    for curr_re in (
-        _OPEN_CURRENCY_RE,
-        _PRICE_FIRST_RE,
-        _COMMODITY_FIRST_RE,
-        _AMOUNT_CURRENCY_RE,
+    for curr_re, preferred_currencies in (
+        (_OPEN_CURRENCY_RE, snapshot.operating_currencies),
+        (_PRICE_FIRST_RE, ()),
+        (_COMMODITY_FIRST_RE, ()),
     ):
         curr_match = curr_re.search(after_date)
         if curr_match is not None:
@@ -670,13 +1037,41 @@ def complete_at(
             curr_end = _scan_end(line_text, col, _is_currency_char)
             return _complete_simple(
                 curr_prefix,
-                snapshot.currencies,
+                snapshot.currencies | frozenset(preferred_currencies),
                 line_text,
                 position.line,
                 curr_start,
                 curr_end,
                 CompletionItemKind.UNIT,
                 encoding,
+                preferred=preferred_currencies,
+            )
+
+    bal_line_match = _BALANCE_LINE_RE.match(after_date)
+    if bal_line_match is not None or _PRICE_LINE_RE.match(after_date) is not None:
+        curr_match = _AMOUNT_CURRENCY_RE.search(after_date)
+        if curr_match is not None:
+            curr_prefix = curr_match.group(1) or ''
+            curr_start = col - len(curr_prefix)
+            curr_end = _scan_end(line_text, col, _is_currency_char)
+            if bal_line_match is not None:
+                info = accounts.get(bal_line_match.group(1))
+                acct_currencies = info.currencies if info is not None else ()
+                preferred = _unique_ordered(
+                    (*acct_currencies, *snapshot.operating_currencies),
+                )
+            else:
+                preferred = snapshot.operating_currencies
+            return _complete_simple(
+                curr_prefix,
+                snapshot.currencies | frozenset(preferred),
+                line_text,
+                position.line,
+                curr_start,
+                curr_end,
+                CompletionItemKind.UNIT,
+                encoding,
+                preferred=preferred,
             )
 
     return []

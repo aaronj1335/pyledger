@@ -325,7 +325,7 @@ class LanguageServer:
                     'save': {'includeText': True},
                 },
                 'completionProvider': {
-                    'triggerCharacters': [':', '#', '^'],
+                    'triggerCharacters': [':', '#', '^', ' '],
                 },
                 'definitionProvider': True,
                 'documentSymbolProvider': True,
