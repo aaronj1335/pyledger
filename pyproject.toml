@@ -17,8 +17,8 @@ beancount-lsp = 'pyledger.lsp:cli'
 [dependency-groups]
 dev = [
     'beancount~=3.2.0',
-    'pyrefly~=1.4.0',
-    'ruff~=0.16.1',
+    'pyrefly~=1.5.3',
+    'ruff~=0.17.7',
 ]
 
 [tool.ruff]
