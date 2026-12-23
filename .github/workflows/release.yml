@@ -7,12 +7,12 @@ on:
 permissions: {}
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     permissions:
-      contents: read
+      contents: write
 
     steps:
     - name: Checkout
@@ -39,29 +39,6 @@ jobs:
       run: |
         uv python install
         uv build --wheel --out-dir dist
-
-    - name: Upload wheel
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: pyledger-wheel
-        path: dist/*.whl
-        retention-days: 1
-        if-no-files-found: error
-
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    permissions:
-      contents: write
-
-    steps:
-    - name: Download wheel
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: pyledger-wheel
-        path: dist
 
     - name: Create GitHub release
       env:
