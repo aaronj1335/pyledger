@@ -29,7 +29,7 @@ preview = true
 select = ['ALL']
 ignore = [
     'builtin-variable-shadowing',
-    'builtin-argument-shadowing',
+    'builtin-parameter-shadowing',
     'builtin-import-shadowing',
     'ANN',
     'cached-instance-method',
@@ -51,11 +51,11 @@ ignore = [
     'import-outside-top-level',
     'too-many-return-statements',
     'too-many-branches',
-    'too-many-arguments',
+    'too-many-parameters',
     'too-many-locals',
     'too-many-statements',
     'too-many-boolean-expressions',
-    'too-many-positional-arguments',
+    'too-many-positional-parameters',
     'too-many-nested-blocks',
     'too-many-public-methods',
     'repeated-equality-comparison',

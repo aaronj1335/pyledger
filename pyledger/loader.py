@@ -334,7 +334,7 @@ def run_transformations(
                 try:
                     entries, plugin_errors = callback(entries, options_map, *args)
                     errors.extend(plugin_errors)
-                except Exception as exc:  # ruff: ignore[blind-except]
+                except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
                     errors.append(
                         LoadError(
                             new_metadata('<load>', 0),

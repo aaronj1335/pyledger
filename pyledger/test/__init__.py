@@ -190,7 +190,7 @@ def collect_tests(
         module_name = _file_to_module(file, package_root.parent)
         try:
             module = importlib.import_module(module_name)
-        except Exception as e:  # ruff: ignore[blind-except]
+        except Exception as e:  # ruff: ignore[catch-exception-or-base-exception]
             print(f'ERROR importing {module_name}: {e}', file=sys.stderr)
             traceback.print_exc(file=sys.stderr)
             continue
@@ -230,7 +230,7 @@ def run_one(test_id: str, fn: Callable[[], object]) -> TestResult:
         return TestResult(test_id, TestStatus.SKIP, str(e))
     except AssertionError as e:
         return TestResult(test_id, TestStatus.FAIL, _format_exception(e))
-    except Exception as e:  # ruff: ignore[blind-except]
+    except Exception as e:  # ruff: ignore[catch-exception-or-base-exception]
         return TestResult(test_id, TestStatus.ERROR, _format_exception(e))
 
 
