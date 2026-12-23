@@ -2,9 +2,18 @@ name: release
 
 on:
   push:
-    tags: [ 'v*' ]
+    branches: [ main ]
+    paths:
+      - 'pyledger/**'
+      - 'pyproject.toml'
+      - 'README.md'
+      - 'LICENSE'
 
 permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -18,17 +27,63 @@ jobs:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        fetch-depth: 0
         persist-credentials: false
 
-    - name: Verify tag matches pyproject.toml version
+    - name: Determine next patch version
+      id: version
       run: |
-        VERSION="$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
-        if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
-          echo "Tag $GITHUB_REF_NAME does not match pyproject.toml version v$VERSION" >&2
-          exit 1
-        fi
+        python3 - <<'EOF'
+        import os
+        import re
+        import subprocess
+        import tomllib
+
+        existing = subprocess.check_output(
+            ['git', 'tag', '--points-at', 'HEAD', 'v*'], text=True
+        ).strip()
+        if existing:
+            print(f'HEAD already tagged: {existing}')
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+                f.write('skip=true\n')
+            raise SystemExit(0)
+
+        with open('pyproject.toml', 'rb') as f:
+            base_version = tomllib.load(f)['project']['version']
+
+        major, minor, patch = (int(part) for part in base_version.split('.'))
+        prefix = f'v{major}.{minor}.'
+        tags = subprocess.check_output(
+            ['git', 'tag', '-l', f'{prefix}*'], text=True
+        ).splitlines()
+        tag_patches = [
+            int(match.group(1))
+            for tag in tags
+            if (match := re.fullmatch(rf'{re.escape(prefix)}(\d+)', tag))
+        ]
+        next_patch = max([patch - 1, *tag_patches]) + 1
+        next_version = f'{major}.{minor}.{next_patch}'
+
+        with open('pyproject.toml', 'r') as f:
+            content = f.read()
+        updated, count = re.subn(
+            r"""(?m)^version\s*=\s*['"][^'"]+['"]$""",
+            f"version = '{next_version}'",
+            content,
+            count=1,
+        )
+        if count != 1:
+            raise RuntimeError('Failed to update version in pyproject.toml')
+        with open('pyproject.toml', 'w') as f:
+            f.write(updated)
+
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+            f.write('skip=false\n')
+            f.write(f'tag=v{next_version}\n')
+        EOF
 
     - name: Install uv
+      if: steps.version.outputs.skip != 'true'
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: latest-known
@@ -36,12 +91,14 @@ jobs:
         enable-cache: false
 
     - name: Build wheel
+      if: steps.version.outputs.skip != 'true'
       run: |
         uv python install
         uv build --wheel --out-dir dist
 
     - name: Create GitHub release
+      if: steps.version.outputs.skip != 'true'
       env:
         GH_TOKEN: ${{ github.token }}
-        TAG: ${{ github.ref_name }}
-      run: gh release create "$TAG" dist/*.whl --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        TAG: ${{ steps.version.outputs.tag }}
+      run: gh release create "$TAG" dist/*.whl --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
